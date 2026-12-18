@@ -43,3 +43,17 @@ If several events arrive, stop the listener and use `"${probe[@]}" match TUXT-44
 With phone book access explicitly enabled, `contacts` requests PBAP size only and withholds the count. No contact export or ANCS support in this probe. Discovery uses the default adapter. The profile uses local RFCOMM channel 17 and accepts the selected paired peer. Only one watch or advertisement should be active. Close other MAP clients during a run.
 
 The probe implements a bounded OBEX subset with single-packet outbound requests. It does not change read flags explicitly. Tests use synthetic duplex streams. Run `cargo test --locked`, `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings`.
+
+## Experimental iMessage email exchange
+
+Use a controlled address registered for iMessage. Check that a new one-to-one conversation to that exact address says iMessage on the phone. Start with the phone connected and no separate probe listener. From the shell with the `probe` array above, run:
+
+```bash
+"${probe[@]}" send --email --watch TUXT-52
+```
+
+Enter the address at the prompt and type SEND only after verifying it. The experimental path changes the recipient vCard field to EMAIL while keeping the same MAP text envelope. It never uses SMTP or retries via a phone number. Only simple ASCII addresses are supported. The terminal may echo input. Do not publish addresses or event handles.
+
+The optional `--watch` flag on either send path starts an MNS subscription before the single submission. Leave it running while the recipient checks the destination and replies TUXT-51. Stop with Ctrl+C, then use `match` with the reply marker and observed NewMessage handles. Reconnect the Bluetooth link, verify a fresh MAP session and repeat with TUXT-53 outbound and TUXT-54 inbound. Each send requires its own consent.
+
+For a self-addressed conversation check the original marker against incoming events. Record this as loopback only. A SendingSuccess event or local echo cannot establish independent recipient delivery or service routing. On ambiguous results check the actual conversation before any further test.

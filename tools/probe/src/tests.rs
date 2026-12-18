@@ -164,3 +164,32 @@ fn preview_requires_unique_candidate_in_same_element() -> Result<()> {
     assert!(match_marker(dup, &handles, "TUXT-44").is_err());
     Ok(())
 }
+
+#[test]
+fn email_has_one_destination_and_preserves_map_text_type() -> Result<()> {
+    let wire = String::from_utf8(encode_email("alex+test@example.org", "TUXT-52")?)?;
+    let (headers, envelope) = wire.split_once("BEGIN:BENV\r\n").unwrap();
+    assert!(headers.contains("TYPE:SMS_GSM\r\n"));
+    assert_eq!(envelope.matches("EMAIL:").count(), 1);
+    assert!(envelope.contains("\r\nEMAIL:alex+test@example.org\r\n"));
+    assert!(!envelope.contains("TEL:"));
+    assert!(encode("alex@example.org", "TUXT-52").is_err());
+    Ok(())
+}
+
+#[test]
+fn rejects_ambiguous_or_injected_email_recipients() {
+    for addr in [
+        "x@a.com,y@a.com",
+        "x@a.com;y@a.com",
+        "x@y@z.com",
+        "@example.org",
+        "x@a..com",
+        "x@y.com\r\nTEL:+14155550100",
+        "a b@example.com",
+        "+14155550100",
+    ] {
+        assert!(encode_email(addr, "TUXT-52").is_err());
+    }
+    assert!(encode_email("x@example.org", "TUXT-52\nEND:MSG").is_err());
+}

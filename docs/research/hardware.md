@@ -20,12 +20,13 @@ Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence r
 
 | Test | SMS | iMessage | RCS |
 | --- | --- | --- | --- |
-| Existing one-recipient exchange before and after link drop | [Pass](m0.md) | — | — |
+| Email-addressed iMessage to iPad Pro and reply | — | [Pass](m0.md) | — |
+| Existing one-recipient exchange before and after link drop | [Pass](m0.md) | [Pass · email to iPad](m0.md) | — |
 | New one-recipient conversation and reply | — | — | — |
 | Inbound body and sender while phone locked | — | — | — |
 | Service identified independently at destination | — | — | — |
 | Unicode, multiline and negotiated size boundary | — | — | — |
-| MNS events and observed status semantics | [Partial · NewMessage](m0.md) | — | — |
+| MNS events and observed status semantics | [Partial · NewMessage](m0.md) | [Partial · NewMessage, SendingSuccess](m0.md) | — |
 | Reconnect and recovery of offline interval | — | — | — |
 | Text sent directly on iPhone appears on Linux | — | — | — |
 | Read flag changes both ways | — | — | — |

@@ -50,8 +50,16 @@ enum Action {
     },
     /// Request only PBAP phonebook size
     Contacts,
-    /// Submit a single synthetic marker to one test number after interactive confirmation
-    Send { marker: String },
+    /// Submit a single synthetic marker to one test recipient after interactive confirmation
+    Send {
+        marker: String,
+        /// Address a single iMessage email via vCard EMAIL (experimental, no SMTP)
+        #[arg(long)]
+        email: bool,
+        /// Subscribe to MNS during submission and wait for a reply
+        #[arg(long)]
+        watch: bool,
+    },
 }
 async fn paired(s: &bluer::Session, id: &str) -> Result<Address> {
     let a = s.default_adapter().await?;
@@ -194,6 +202,38 @@ fn encode(phone: &str, m: &str) -> Result<Vec<u8>> {
             && !phone.starts_with("+0"),
         "expected + and 8–15 digits"
     );
+    envelope(&format!("TEL:{phone}"), m)
+}
+
+// Deliberately accept only simple ASCII test addresses. No display names,
+// alternate recipients, vCard separators or control characters.
+fn encode_email(address: &str, m: &str) -> Result<Vec<u8>> {
+    validate_marker(m)?;
+    let (local, domain) = address
+        .split_once('@')
+        .context("expected one iMessage email address")?;
+    ensure!(
+        address.len() <= 254
+            && (1..=64).contains(&local.len())
+            && local.split('.').all(|part| !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b)))
+            && domain.contains('.')
+            && domain
+                .split('.')
+                .all(|label| (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "expected one simple iMessage email address"
+    );
+    envelope(&format!("EMAIL:{address}"), m)
+}
+
+fn envelope(recipient: &str, m: &str) -> Result<Vec<u8>> {
     let msg = format!("BEGIN:MSG\r\n{m}\r\nEND:MSG\r\n");
     let length = msg.len();
     // Keep the originator empty. iOS selects the sending line and service.
@@ -212,7 +252,7 @@ fn encode(phone: &str, m: &str) -> Result<Vec<u8>> {
         "BEGIN:VCARD",
         "VERSION:2.1",
         "N:;;;;",
-        &format!("TEL:{phone}"),
+        recipient,
         "END:VCARD",
         "BEGIN:BBODY",
         "CHARSET:UTF-8",
@@ -221,17 +261,31 @@ fn encode(phone: &str, m: &str) -> Result<Vec<u8>> {
     .join("\r\n");
     Ok(format!("{envelope}\r\n{msg}END:BBODY\r\nEND:BENV\r\nEND:BMSG\r\n").into_bytes())
 }
-fn confirm(m: &str) -> Result<Vec<u8>> {
+fn confirm(m: &str, email: bool) -> Result<Vec<u8>> {
     validate_marker(m)?;
-    eprintln!("Enter one controlled test number in international format (+ and digits):");
+    if email {
+        eprintln!("Enter one iMessage email address (experimental MAP addressing):");
+    } else {
+        eprintln!("Enter one controlled test number in international format (+ and digits):");
+    }
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
-    let phone = input.trim();
-    let data = encode(phone, m)?;
-    eprintln!(
-        "Send {m:?} once to number ending {}? Carrier charges may apply. Type SEND to confirm.",
-        &phone[phone.len() - 4..]
-    );
+    let dest = input.trim_end_matches(['\r', '\n']);
+    let data = if email {
+        encode_email(dest, m)?
+    } else {
+        encode(dest, m)?
+    };
+    if email {
+        eprintln!(
+            "Submit {m:?} once to the entered email via iPhone Messages? Type SEND to confirm."
+        );
+    } else {
+        eprintln!(
+            "Send {m:?} once to number ending {}? Carrier charges may apply. Type SEND to confirm.",
+            &dest[dest.len() - 4..]
+        );
+    }
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     ensure!(answer.trim() == "SEND", "cancelled");
@@ -253,6 +307,14 @@ async fn check<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .0;
     ensure!(body == m, "body retrieved, marker did not match");
     println!("Retrieved exact marker match");
+    Ok(())
+}
+
+async fn submit(s: &mut Session<Stream>, body: &[u8]) -> Result<()> {
+    s.enter("telecom/msg/outbox").await?;
+    println!("Attempting one PUT. If interrupted, verify on the phone before retrying.");
+    s.send(body).await?;
+    println!("Phone accepted message with a handle. Verify delivery on recipient device.");
     Ok(())
 }
 
@@ -278,7 +340,10 @@ async fn run(
         ensure!(map_found, "MAP channel unavailable");
         return Ok(());
     }
-    if matches!(action, Action::Advertise | Action::Watch) {
+    if matches!(
+        action,
+        Action::Advertise | Action::Watch | Action::Send { watch: true, .. }
+    ) {
         let h = mns::register(session).await?;
         let mut listener = Box::pin(mns::listen(h, addr));
         if matches!(action, Action::Advertise) {
@@ -288,6 +353,9 @@ async fn run(
             let mut s = connect(addr, false, manual).await?;
             s.notify(true).await?;
             println!("Notifications enabled, waiting for events");
+            if let Some(body) = send {
+                submit(&mut s, &body).await?;
+            }
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=tokio::time::sleep(Duration::from_secs(180))=>{}}
             s.notify(false).await?;
             s.close().await
@@ -374,10 +442,7 @@ async fn run(
             ensure!(p.starts_with(&[8, 2]), "phonebook size absent")
         }
         Action::Send { .. } => {
-            s.enter("telecom/msg/outbox").await?;
-            println!("Attempting one PUT. If interrupted, verify on the phone before retrying.");
-            s.send(&send.context("no confirmation")?).await?;
-            println!("Phone accepted message with a handle. Verify delivery on recipient device.");
+            submit(&mut s, &send.context("no confirmation")?).await?;
         }
         _ => bail!("unsupported command"),
     }
@@ -389,14 +454,14 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let session = bluer::Session::new().await?;
     let addr = paired(&session, &args.device).await?;
-    let body = if let Action::Send { marker } = &args.action {
-        Some(confirm(marker)?)
+    let body = if let Action::Send { marker, email, .. } = &args.action {
+        Some(confirm(marker, *email)?)
     } else {
         None
     };
     let limit = match args.action {
         Action::Advertise => 305,
-        Action::Watch => 220,
+        Action::Watch | Action::Send { watch: true, .. } => 220,
         _ => 35,
     };
     timeout(
