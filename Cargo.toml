@@ -1,0 +1,6 @@
+[workspace]
+members = ["tools/probe"]
+resolver = "3"
+
+[workspace.package]
+license = "MPL-2.0"

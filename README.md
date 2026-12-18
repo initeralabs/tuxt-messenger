@@ -1,0 +1,37 @@
+# Tuxt Messenger
+
+**Texting for Linux.** Tuxt is an open-source project to send and receive individual texts through a paired iPhone. The phone handles SMS, RCS and iMessage routing. The Linux computer keeps a local history of messages it observes.
+
+**Status · M0 two-way SMS verified on one iPhone before and after Bluetooth reconnect.** iMessage and RCS remain unverified. Build the [Rust Bluetooth probe](tools/probe/README.md) to test a paired iPhone. See [observations](docs/research/m0.md) and the [roadmap](docs/roadmap.md). There is no installable messenger release yet.
+
+The default experience uses Bluetooth, with no companion app, Mac, Apple Account sign-in on Linux, relay or Linux internet connection. The phone still needs its usual carrier or internet service. A per-user Rust daemon serves the CLI, desktop app and terminal UI.
+
+## What to expect
+
+- Arch Linux and Omarchy first. Pair inside Tuxt or select an existing pairing.
+- Send one person a text, search cached conversations offline and explicitly queue a message for reconnection.
+- History can have gaps. The phone may omit outgoing messages and hide the service used.
+- Detected groups open read-only. Reliable group participation is a future goal. Tuxt will never approximate a group reply by sending separate private texts.
+
+## Project guide
+
+| Start here | What it covers |
+| --- | --- |
+| [Product specification](docs/product/specification.md) | Installation, pairing, daily use and limitations |
+| [Visual design](docs/product/design.md) | Classic layout, keyboard access, Omarchy themes and toolkit evaluation |
+| [Roadmap](docs/roadmap.md) | Implementation order, dependencies and release criteria |
+| [System architecture](docs/architecture/system.md) | Processes, Bluetooth, providers and recovery |
+| [Messaging and local API](docs/architecture/messaging.md) | Data ownership, message lifecycle and JSON-RPC examples |
+| [Privacy and security](docs/architecture/privacy.md) | Trust boundaries, encryption and access policies |
+| [Design decisions](docs/decisions/README.md) | Accepted choices, trade-offs and open questions |
+| [Prior art](docs/research/prior-art.md) | Source review and limits of the evidence |
+| [Hardware test plan](docs/research/hardware.md) | Reproducible experiments and results template |
+| [Development guide](docs/development/README.md) | Workspace plan, tests and contribution conventions |
+
+## License
+
+Copyright © 2026 Tuxt Messenger contributors.
+
+Tuxt Messenger is licensed under the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). Commercial use is welcome. If you distribute a modified build, tell recipients how to obtain the corresponding MPL-covered source, including your changes. Separate files that contain no MPL-covered code can use other licenses.
+
+[Contributions](docs/development/README.md#licensing-and-contributions) use the same license. No contributor license agreement (CLA) is required. Third-party work retains its own license.

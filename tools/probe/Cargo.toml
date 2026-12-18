@@ -1,0 +1,15 @@
+[package]
+name = "tuxt-probe"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"] }
+bluesdp = "0.1"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+quick-xml = "0.41"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "time", "signal"] }
