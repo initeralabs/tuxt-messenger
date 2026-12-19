@@ -156,6 +156,26 @@ the device during a second outage prevented restoration of the old view.
 The GTK socket fixture retained an unresolved receipt across an outage
 without another submission. These checks used synthetic data.
 
+### Installed automatic recovery retest
+
+On 2026-12-19 all three Arch packages were rebuilt from bc86b27, which
+has the same application and packaging code as the fix in 80dcdd4.
+The original and rebuilt packages shared version 0.1.0-4. All three
+installed executables matched the binaries extracted from the fresh
+archives byte for byte. The extracted binaries
+also passed the separate headless AT-SPI outage and device switch checks.
+
+On the physical desktop, the operator edited the synthetic draft once.
+The private systemd unit restarted with a new daemon PID. The same GUI
+process stayed open and the saved draft and revision matched. The operator
+confirmed the same thread and first edit were visible without Refresh
+or reselection, then used F8 to make a second edit. After the window
+closed the CLI verified changed text and a newer draft revision. The
+device remained paused with an empty outbox. Temporary cleanup passed.
+After removal, no Tuxt package, running process or test unit remained.
+Bluetooth was blocked. The normal login service and personal history
+were outside this test.
+
 ## M4 installed notification routing
 
 On 2026-12-19 a [routing rehearsal](../../tools/m4-routing.bash) on

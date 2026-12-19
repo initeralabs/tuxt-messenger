@@ -42,9 +42,9 @@ private input and output off chat and command lines.
   disposable keyring test. Two physical phones remain untested on M4.
 - [Installed GUI restart](../research/hardware.md#m4-installed-gui-during-service-restart)
   initially required Refresh. The updated GUI automatically recovered
-  in a headless systemd check. The operator removed all three original
-  packages. Recheck with rebuilt packages before testing the ordinary
-  login service. Do not reuse the pre-fix archives.
+  in a headless systemd check and the [installed retest](../research/hardware.md#installed-automatic-recovery-retest).
+  The operator saved a second edit without Refresh and removed all three
+  packages. The ordinary login service with a live phone remains untested.
 - [Message sharing](../research/hardware.md#m4-message-sharing) was restored.
   A fresh attempt with sharing off reported a handshake denial and a
   fresh scan after restoration passed. A timed follow-up during an active
