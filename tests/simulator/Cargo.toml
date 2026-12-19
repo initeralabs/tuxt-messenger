@@ -1,0 +1,15 @@
+[package]
+name = "tuxt-simulator"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+tuxt-map = { path = "../../protocols/map" }
+
+[dev-dependencies]
+tuxt-ancs = { path = "../../protocols/ancs" }
+tuxt-pbap = { path = "../../protocols/pbap" }
+tuxt-obex = { path = "../../protocols/obex" }
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }

@@ -822,6 +822,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxt-simulator"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tuxt-ancs",
+ "tuxt-map",
+ "tuxt-obex",
+ "tuxt-pbap",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"

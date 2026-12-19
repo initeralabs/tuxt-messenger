@@ -1,5 +1,5 @@
 [workspace]
-members = ["protocols/ancs", "protocols/pbap", "protocols/map", "protocols/obex", "tools/probe"]
+members = ["protocols/ancs", "protocols/pbap", "protocols/map", "protocols/obex", "tests/simulator", "tools/probe"]
 resolver = "3"
 
 [workspace.package]
