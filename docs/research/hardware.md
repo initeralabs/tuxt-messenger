@@ -16,6 +16,8 @@ Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. 
 
 ## Matrix
 
+[Inbox pagination](m0.md) passed across the visible MAP inbox in four runs. The phone exposed 10–11 entries despite a larger history. This check was independent of service routing.
+
 Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence reference. A dash means untested. A generic SMS_GSM field or a blue/green bubble alone is insufficient proof of the carrier route.
 
 | Test | SMS | iMessage | RCS |
