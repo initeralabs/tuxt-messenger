@@ -267,9 +267,11 @@ pub(crate) async fn client() -> Result<Client> {
 pub(crate) mod fixture {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
-    pub static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub static DOWN: AtomicBool = AtomicBool::new(false);
+    pub static EXPIRE_LIST: AtomicBool = AtomicBool::new(false);
+    pub static EXPIRE_THREAD: AtomicBool = AtomicBool::new(false);
     pub static SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
     pub static RECEIPTS: AtomicUsize = AtomicUsize::new(0);
     pub static CANCELS: AtomicUsize = AtomicUsize::new(0);
@@ -281,6 +283,10 @@ pub(crate) mod fixture {
     static REQUEST: OnceLock<String> = OnceLock::new();
     const ADDRESS: &str = "test@example.invalid";
     const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn expiry(thread: bool) -> &'static AtomicBool {
+        if thread { &EXPIRE_THREAD } else { &EXPIRE_LIST }
+    }
 
     pub async fn serve(mut peer: tokio::net::UnixStream) {
         while let Ok(request) = tuxt_client::read_request(&mut peer).await {
@@ -334,6 +340,28 @@ pub(crate) mod fixture {
                 }
                 Method::Drafts { .. } => json!({"recipients":[]}),
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
+                Method::History {
+                    address,
+                    offset,
+                    sequence,
+                    ..
+                } if expiry(address.is_some()).load(SeqCst) => {
+                    if offset == 100 && sequence == Some(0) {
+                        expiry(address.is_some()).store(false, SeqCst);
+                        let _ =
+                            tuxt_client::write_response(&mut peer, request.id, Err(Error::Expired))
+                                .await;
+                        return;
+                    }
+                    assert_eq!((offset, sequence), (0, None));
+                    let rows = (1..=100).map(|i| json!({
+                        "message_id":format!("00000000-0000-4000-8000-{i:012}"),
+                        "status":"received","held":false,"read_only":false,
+                        "address":address.clone().unwrap_or_else(|| format!("fixture{i}@example.invalid")),
+                        "text":"demo","ambiguous":false,"suspected_group":false
+                    })).collect::<Vec<_>>();
+                    json!({"revision":rev,"sequence":0,"truncated":true,"rows":rows})
+                }
                 Method::History { .. } => {
                     json!({"revision":rev,"sequence":0,"truncated":false,"rows":[{
                         "message_id":ID,"status":"received","held":false,"read_only":false,

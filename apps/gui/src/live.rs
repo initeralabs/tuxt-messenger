@@ -299,9 +299,16 @@ impl Live {
         self.layout();
     }
 
-    // Retain local edits and receipt IDs across a socket outage, but hide
-    // the private view until a fresh snapshot confirms the same selection.
-    fn interrupted(self: &Rc<Self>) {
+    // A new commit can expire a page or watch without changing phones.
+    // Hide the view, but retain edits and receipt IDs until a new snapshot
+    // establishes whether the device and revision are still current.
+    fn interrupted(self: &Rc<Self>, error: Error) {
+        // A snapshot started before a thread read expired cannot revalidate it.
+        self.generation.set(self.generation.get() + 1);
+        let expired = error == Error::Expired;
+        for draft in self.drafts.borrow().values() {
+            draft.suspend(expired);
+        }
         if self.retry_ms.get() == 0 {
             let resume = self.data.borrow().as_ref().and_then(|view| {
                 Some(Resume {
@@ -312,10 +319,12 @@ impl Live {
                 })
             });
             self.resume.replace(resume);
-            for draft in self.drafts.borrow().values() {
-                draft.suspend();
-            }
             self.clear_view();
+            if expired {
+                self.status.set_text("Refreshing history…");
+            }
+        }
+        if !expired && self.list.first_child().is_none() {
             self.unavailable(Error::Unavailable);
         }
         let delay = (self.retry_ms.get() * 2).clamp(250, 5000);
@@ -389,16 +398,13 @@ impl Live {
                     }
                     let view = match result {
                         Ok(view) => view,
-                        Err(Error::Io | Error::Unavailable) => {
-                            ui.interrupted();
+                        Err(e @ (Error::Io | Error::Unavailable | Error::Expired)) => {
+                            ui.interrupted(e);
                             return;
                         }
                         Err(error) => {
                             ui.reset();
                             ui.unavailable(error);
-                            if error == Error::Expired {
-                                ui.refresh();
-                            }
                             return;
                         }
                     };
@@ -416,6 +422,9 @@ impl Live {
                         ui.reset();
                         ui.tell("Phone selection changed.");
                     } else if let Some(old) = resume {
+                        for draft in ui.drafts.borrow().values() {
+                            draft.resume();
+                        }
                         clear(&ui.detail);
                         ui.target.replace(old.target);
                         ui.showing.set(old.showing);
@@ -451,13 +460,15 @@ impl Live {
                                 ui,
                                 move |event| {
                                     ui.watching.set(false);
-                                    if ui.generation.get() == generation
-                                        && matches!(
-                                            event,
-                                            Err(Error::Forbidden | Error::Locked | Error::Expired)
-                                        )
-                                    {
-                                        ui.reset();
+                                    if ui.generation.get() == generation {
+                                        match event {
+                                            Err(Error::Expired) => {
+                                                ui.interrupted(Error::Expired);
+                                                return;
+                                            }
+                                            Err(Error::Forbidden | Error::Locked) => ui.reset(),
+                                            _ => {}
+                                        }
                                     }
                                     let arrival = if ui.generation.get() == generation {
                                         event.ok().flatten()
@@ -651,12 +662,14 @@ impl Live {
                         }
                         match reply {
                             Ok((rows, more)) => ui.show_history(rows, more, focus),
-                            Err(Error::Io | Error::Unavailable) => ui.interrupted(),
+                            Err(e @ (Error::Io | Error::Unavailable | Error::Expired)) => {
+                                ui.interrupted(e)
+                            }
                             Err(e) => {
                                 clear(&ui.detail);
                                 ui.rows.take();
                                 ui.tell(session::explain(e));
-                                if matches!(e, Error::Expired | Error::Locked | Error::Forbidden) {
+                                if matches!(e, Error::Locked | Error::Forbidden) {
                                     ui.reset();
                                     ui.refresh();
                                 }
@@ -913,16 +926,49 @@ pub(super) fn exercise() {
     wait_for(|| ui.current(1) && find(ui.detail.upcast_ref(), "Send…").is_some());
     assert_eq!(RECEIPTS.load(SeqCst), 1);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    let pending = ui.drafts.borrow().values().next().unwrap().test_pending();
+    assert!(pending.is_some());
+    for (thread, flag) in [(false, &EXPIRE_LIST), (true, &EXPIRE_THREAD)] {
+        let text = if thread { "thread edit" } else { "list edit" };
+        let saves = SAVES.load(SeqCst);
+        buffer.set_text(text);
+        flag.store(true, SeqCst);
+        if thread {
+            ui.history_limit.set(200);
+            ui.load(false);
+        } else {
+            ui.list_limit.set(200);
+            ui.refresh();
+        }
+        wait_for(|| {
+            !flag.load(SeqCst)
+                && ui.current(1)
+                && find(ui.detail.upcast_ref(), "Send…").is_some()
+                && ui.drafts.borrow().values().all(|d| d.saved())
+        });
+        let drafts = ui.drafts.borrow();
+        let draft = drafts.values().next().unwrap();
+        assert!(draft.test_buffer() == buffer && draft.test_pending() == pending);
+        assert!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == text);
+        assert_eq!(SAVES.load(SeqCst), saves + 1);
+        assert_eq!(RECEIPTS.load(SeqCst), 1);
+        assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    }
     click("Send…");
     wait_for(|| RECEIPTS.load(SeqCst) == 2);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     assert!(buffer.char_count() > 0);
     compose::check_late_receipt(&ui);
     wait_for(|| ui.drafts.borrow().values().all(|d| d.saved()));
-    REVISION.store(2, SeqCst);
+    let saves = SAVES.load(SeqCst);
+    buffer.set_text("old selection");
+    EXPIRE_LIST.store(true, SeqCst);
     ui.refresh();
+    wait_for(|| !EXPIRE_LIST.load(SeqCst) && ui.resume.borrow().is_some());
+    REVISION.store(2, SeqCst);
     wait_for(|| ui.current(2));
     assert!(ui.drafts.borrow().is_empty() && ui.target.borrow().is_none());
+    assert_eq!(SAVES.load(SeqCst), saves);
     click("Choose phone");
     click("Scan nearby");
     let dialog_has = |label: &str| {

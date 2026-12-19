@@ -12,6 +12,7 @@ pub(super) struct Draft {
     status: Label,
     dirty: Cell<bool>,
     saving: Cell<bool>,
+    suspended: Cell<bool>,
     conflict: Cell<bool>,
     edits: Cell<u64>,
     pending: RefCell<Option<(String, u64)>>,
@@ -29,6 +30,7 @@ impl Draft {
             status: wrapped("Loading draft…", "caption"),
             dirty: Cell::default(),
             saving: Cell::default(),
+            suspended: Cell::default(),
             conflict: Cell::default(),
             edits: Cell::default(),
             pending: RefCell::default(),
@@ -69,17 +71,23 @@ impl Draft {
         draft
     }
 
-    pub(super) fn suspend(&self) {
+    pub(super) fn suspend(&self, expired: bool) {
+        self.suspended.set(true);
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
-        // Even an in-flight save must not chain a newer edit onto a
-        // replacement daemon before its device selection is verified.
-        if self.dirty.get() {
+        // A stale read cursor is not a failed draft write. For a socket
+        // interruption keep the existing manual conflict resolution.
+        if !expired && self.dirty.get() {
             self.conflict.set(true);
             self.status
                 .set_text("Draft not saved. Copy your edits before reloading the shared draft.");
         }
+    }
+
+    pub(super) fn resume(self: &Rc<Self>) {
+        self.suspended.set(false);
+        self.save();
     }
 
     fn tracks(&self, id: &str) -> bool {
@@ -149,7 +157,11 @@ impl Draft {
     }
 
     fn save(self: &Rc<Self>) {
-        if !self.dirty.get() || self.conflict.get() || self.saving.replace(true) {
+        if self.suspended.get()
+            || !self.dirty.get()
+            || self.conflict.get()
+            || self.saving.replace(true)
+        {
             return;
         }
         let revision = self.revision;
@@ -607,6 +619,9 @@ impl Draft {
     }
     pub(super) fn test_buffer(&self) -> gtk::TextBuffer {
         self.buffer.clone()
+    }
+    pub(super) fn test_pending(&self) -> Option<String> {
+        self.pending.borrow().as_ref().map(|(id, _)| id.clone())
     }
 }
 
