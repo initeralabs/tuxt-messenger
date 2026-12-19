@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use crate::{Error, Result, Store, history::require_route, records::scope_key};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use tuxt_core::{Change, MessageId, Scope, Uuid, individual_address};
+
+#[derive(Clone)]
+pub struct SendRequest {
+    pub caller: String,
+    pub request_id: String,
+    pub scope: Scope,
+    pub recipient: String,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendStatus {
+    Pending,
+    Submitting,
+    Accepted,
+    Failed,
+    Unknown,
+    Cancelled,
+}
+
+impl SendStatus {
+    pub(super) fn parse(s: &str) -> rusqlite::Result<Self> {
+        match s {
+            "pending" => Ok(Self::Pending),
+            "submitting" => Ok(Self::Submitting),
+            "accepted" => Ok(Self::Accepted),
+            "failed" => Ok(Self::Failed),
+            "unknown" => Ok(Self::Unknown),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Receipt {
+    pub id: MessageId,
+    pub status: SendStatus,
+}
+
+fn lookup(db: &Connection, request: &SendRequest) -> Result<Option<Receipt>> {
+    let result = db
+        .query_row(
+            "SELECT message_id,status,scope=? AND recipient=? AND body=? FROM outbox
+         WHERE caller=? AND request_id=?",
+            params![
+                scope_key(request.scope),
+                request.recipient,
+                request.body,
+                request.caller,
+                request.request_id
+            ],
+            |r| {
+                Ok((
+                    Receipt {
+                        id: MessageId(Uuid::from_bytes(r.get(0)?)),
+                        status: SendStatus::parse(&r.get::<_, String>(1)?)?,
+                    },
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    match result {
+        Some((receipt, true)) => Ok(Some(receipt)),
+        Some((_, false)) => Err(Error::Conflict),
+        None => Ok(None),
+    }
+}
+
+/// No dispatch on startup. A committed claim without a committed outcome
+/// includes the case where the phone accepted a write before process loss.
+pub(super) fn recover(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "INSERT INTO changes(message_id)
+           SELECT message_id FROM outbox WHERE status IN ('pending','submitting') ORDER BY rowid;
+         UPDATE outbox SET status=CASE status WHEN 'pending' THEN 'failed' ELSE 'unknown' END
+           WHERE status IN ('pending','submitting');",
+    )?;
+    Ok(())
+}
+
+impl Store {
+    async fn mutate_outbox<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Transaction<'_>) -> Result<(T, Option<MessageId>)> + Send + 'static,
+    ) -> Result<T> {
+        let events = self.events.clone();
+        self.call(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (value, changed) = operation(&tx)?;
+            let change = if let Some(id) = changed {
+                tx.execute(
+                    "INSERT INTO changes(message_id) VALUES (?)",
+                    [id.0.as_bytes()],
+                )?;
+                Some(Change {
+                    sequence: tx.last_insert_rowid(),
+                    id,
+                })
+            } else {
+                None
+            };
+            tx.commit()?;
+            if let Some(change) = change {
+                let _ = events.send(change);
+            }
+            Ok(value)
+        })
+        .await
+    }
+
+    /// Resolve an existing request even while the provider is unavailable.
+    pub async fn replay(&self, request: SendRequest) -> Result<Option<Receipt>> {
+        self.call(move |db| lookup(db, &request)).await
+    }
+
+    /// Only a newly created request may proceed to a dispatch claim.
+    pub async fn prepare(&self, request: SendRequest) -> Result<(Receipt, bool)> {
+        self.mutate_outbox(move |tx| {
+            if let Some(receipt) = lookup(tx, &request)? {
+                return Ok(((receipt, false), None));
+            }
+            require_route(tx, request.scope)?;
+            if !individual_address(&request.recipient)
+                || [&request.caller, &request.request_id].iter().any(|s| {
+                    s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control)
+                })
+                || request.body.trim().is_empty()
+                || request.body.len() > u16::MAX as usize
+                || request
+                    .body
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            {
+                return Err(Error::Invalid);
+            }
+            let id = MessageId(Uuid::now_v7());
+            tx.execute("INSERT INTO messages(id) VALUES (?)", [id.0.as_bytes()])?;
+            tx.execute(
+                "INSERT INTO outbox(
+                 message_id,scope,caller,request_id,recipient,body,observed_ms,status)
+                VALUES (?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),'pending')",
+                params![
+                    id.0.as_bytes(),
+                    scope_key(request.scope),
+                    request.caller,
+                    request.request_id,
+                    request.recipient,
+                    request.body
+                ],
+            )?;
+            Ok((
+                (
+                    Receipt {
+                        id,
+                        status: SendStatus::Pending,
+                    },
+                    true,
+                ),
+                Some(id),
+            ))
+        })
+        .await
+    }
+
+    /// Only a true result authorizes one attempt against this route.
+    pub async fn claim(&self, id: MessageId, scope: Scope) -> Result<bool> {
+        self.mutate_outbox(move |tx| {
+            require_route(tx, scope)?;
+            let claimed = tx.execute(
+                "UPDATE outbox SET status='submitting'
+                WHERE message_id=? AND scope=? AND status='pending'",
+                params![id.0.as_bytes(), scope_key(scope)],
+            )? == 1;
+            Ok((claimed, claimed.then_some(id)))
+        })
+        .await
+    }
+
+    /// The provider lost capability before the dispatch claim. Never overwrite
+    /// a cancellation or an attempt that already crossed the claim boundary.
+    pub async fn fail_pending(&self, id: MessageId) -> Result<Receipt> {
+        self.transition(id, SendStatus::Failed, "pending", "failed")
+            .await
+    }
+
+    pub async fn cancel(&self, id: MessageId) -> Result<Receipt> {
+        self.transition(id, SendStatus::Cancelled, "pending", "cancelled")
+            .await
+    }
+
+    pub async fn finish(&self, id: MessageId, status: SendStatus) -> Result<Receipt> {
+        let target = match status {
+            SendStatus::Accepted => "accepted",
+            SendStatus::Failed => "failed",
+            SendStatus::Unknown => "unknown",
+            _ => return Err(Error::Invalid),
+        };
+        self.transition(id, status, "submitting", target).await
+    }
+
+    async fn transition(
+        &self,
+        id: MessageId,
+        status: SendStatus,
+        from: &'static str,
+        to: &'static str,
+    ) -> Result<Receipt> {
+        self.mutate_outbox(move |tx| {
+            if tx.execute(
+                "UPDATE outbox SET status=? WHERE message_id=? AND status=?",
+                params![to, id.0.as_bytes(), from],
+            )? != 1
+            {
+                return Err(Error::Conflict);
+            }
+            Ok((Receipt { id, status }, Some(id)))
+        })
+        .await
+    }
+}

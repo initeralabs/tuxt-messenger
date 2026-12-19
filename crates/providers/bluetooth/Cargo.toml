@@ -1,0 +1,19 @@
+[package]
+name = "tuxt-bluetooth"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"] }
+bluesdp = "0.1"
+futures = "0.3"
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tuxt-map = { path = "../../../protocols/map" }
+tuxt-obex = { path = "../../../protocols/obex" }
+tuxt-core = { path = "../../core" }
+tuxt-pbap = { path = "../../../protocols/pbap" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

@@ -1,5 +1,19 @@
 [workspace]
-members = ["protocols/ancs", "protocols/pbap", "protocols/map", "protocols/obex", "tests/simulator", "tools/m1-check", "tools/probe"]
+members = [
+    "apps/cli",
+    "apps/daemon",
+    "crates/client",
+    "crates/core",
+    "crates/providers/bluetooth",
+    "crates/storage",
+    "protocols/ancs",
+    "protocols/map",
+    "protocols/obex",
+    "protocols/pbap",
+    "tests/simulator",
+    "tools/m1-check",
+    "tools/probe",
+]
 resolver = "3"
 
 [workspace.package]

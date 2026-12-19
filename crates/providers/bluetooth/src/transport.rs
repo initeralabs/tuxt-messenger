@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! BlueZ transport and MNS advertisement adapted from the MPL-2.0 M1 runner.
+use super::*;
+use bluer::{
+    AdapterEvent,
+    rfcomm::{Profile, ProfileHandle, ReqError, Role, Security, SecurityLevel, Socket, SocketAddr},
+};
+use bluesdp::{Uuid16, query_rfcomm_channel};
+use futures::StreamExt;
+use tuxt_obex::session::Limits;
+
+async fn open(addr: Address, profile: Uuid16) -> Result<Stream> {
+    let mut channel = None;
+    for _ in 0..4 {
+        if let Ok(Some(n)) = query_rfcomm_channel(&addr.to_string(), profile).await {
+            channel = Some(n);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let sock = Socket::new().map_err(|_| Error)?;
+    sock.bind(SocketAddr::any()).map_err(|_| Error)?;
+    sock.set_security(Security {
+        level: SecurityLevel::Medium,
+        key_size: 0,
+    })
+    .map_err(|_| Error)?;
+    sock.connect(SocketAddr::new(addr, channel.ok_or(Error)?))
+        .await
+        .map_err(|_| Error)
+}
+
+fn trusted_stream(stream: &Stream, expected: Address) -> bool {
+    stream.peer_addr().is_ok_and(|peer| peer.addr == expected)
+        && stream
+            .as_ref()
+            .security()
+            .is_ok_and(|s| s.level >= SecurityLevel::Medium)
+}
+
+async fn open_secure(
+    addr: Address,
+    profile: Uuid16,
+) -> std::result::Result<Stream, InboxCheckError> {
+    let stream = open(addr, profile)
+        .await
+        .map_err(|_| InboxCheckError::Transport)?;
+    if !trusted_stream(&stream, addr) {
+        return Err(InboxCheckError::Peer);
+    }
+    Ok(stream)
+}
+
+async fn register(session: &bluer::Session) -> Result<ProfileHandle> {
+    // Include the public browse group so BlueZ publishes the MNS UUID.
+    const SDP: &str = r#"<record>
+ <attribute id="0x0001"><sequence><uuid value="0x1133"/></sequence></attribute>
+ <attribute id="0x0004"><sequence>
+ <sequence><uuid value="0x0100"/></sequence>
+ <sequence><uuid value="0x0003"/><uint8 value="0x11"/></sequence>
+ <sequence><uuid value="0x0008"/></sequence>
+ </sequence></attribute>
+ <attribute id="0x0005"><sequence><uuid value="0x1002"/></sequence></attribute>
+ <attribute id="0x0009"><sequence><sequence><uuid value="0x1134"/><uint16 value="0x0102"/></sequence></sequence></attribute>
+ <attribute id="0x0100"><text value="Tuxt MNS"/></attribute>
+ <attribute id="0x0317"><uint32 value="0x00000003"/></attribute>
+ </record>"#;
+    let p = Profile {
+        name: Some("Tuxt Messenger".into()),
+        uuid: "00001133-0000-1000-8000-00805f9b34fb"
+            .parse()
+            .map_err(|_| Error)?,
+        channel: Some(17),
+        role: Some(Role::Server),
+        require_authentication: Some(true),
+        service_record: Some(SDP.into()),
+        ..Default::default()
+    };
+    session.register_profile(p).await.map_err(|_| Error)
+}
+
+async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> Result<()> {
+    let adapter = session.default_adapter().await.map_err(|_| Error)?;
+    if !adapter.is_powered().await.map_err(|_| Error)? {
+        return Err(Error);
+    }
+    let device = adapter.device(phone).map_err(|_| Error)?;
+    if device.is_paired().await.unwrap_or(false) {
+        return if device.is_blocked().await.map_err(|_| Error)? {
+            Err(Error)
+        } else {
+            Ok(())
+        };
+    }
+    if !pair {
+        return Err(Error);
+    }
+    let discovery = adapter.discover_devices().await.map_err(|_| Error)?;
+    tokio::pin!(discovery);
+    while let Some(event) = discovery.next().await {
+        if matches!(event,AdapterEvent::DeviceAdded(addr) if addr==phone) {
+            if device.is_blocked().await.map_err(|_| Error)? {
+                return Err(Error);
+            }
+            if !device.is_paired().await.map_err(|_| Error)? {
+                device.pair().await.map_err(|_| Error)?;
+            }
+            if device.is_paired().await.map_err(|_| Error)? {
+                return Ok(());
+            }
+            break;
+        }
+    }
+    Err(Error)
+}
+
+pub(super) async fn connect(
+    locator: String,
+    scope: Scope,
+    pair: bool,
+    generation: u64,
+    events: mpsc::Sender<mns::Event>,
+    status: watch::Sender<Status>,
+    pending: &mut Option<ProfileHandle>,
+) -> Result<Link> {
+    let phone: Address = locator.parse().map_err(|_| Error)?;
+    if phone == Address::any() || !phone.to_string().eq_ignore_ascii_case(&locator) {
+        return Err(Error);
+    }
+    let session = bluer::Session::new().await.map_err(|_| Error)?;
+    // Permission can be denied before MAP connects. Keep MNS advertised
+    // while the user enables notifications and explicitly reconnects.
+    if pending.is_none() {
+        *pending = Some(register(&session).await?);
+    }
+    pair_or_reuse(&session, phone, pair).await?;
+    status.send_modify(|s| s.paired = true);
+    let mut client = Client::connect(
+        open_secure(phone, Uuid16::MAP).await.map_err(|_| Error)?,
+        Limits::default(),
+        Mailbox::Inbox,
+    )
+    .await
+    .map_err(|_| Error)?;
+    let lost = Arc::new(AtomicBool::new(false));
+    let listener = tokio::spawn(listen(
+        pending.take().ok_or(Error)?,
+        phone,
+        generation,
+        events,
+        status,
+        lost.clone(),
+    ));
+    // The guard also aborts the listener if notification registration times out.
+    let mut link = Link {
+        phone,
+        scope,
+        generation,
+        client: None,
+        listener,
+        lost,
+    };
+    client.notifications(true).await.map_err(|_| Error)?;
+    link.client = Some(client);
+    Ok(link)
+}
+
+async fn listen(
+    profile: ProfileHandle,
+    phone: Address,
+    generation: u64,
+    events: mpsc::Sender<mns::Event>,
+    status: watch::Sender<Status>,
+    lost: Arc<AtomicBool>,
+) {
+    let mut profile = Box::pin(profile);
+    while let Some(req) = profile.next().await {
+        if req.device() != phone {
+            req.reject(ReqError::Rejected);
+            continue;
+        }
+        let Ok(io) = req.accept() else { continue };
+        if !trusted_stream(&io, phone) {
+            continue;
+        }
+        let _ = mns::serve_with_ready(
+            io,
+            Limits::default(),
+            generation,
+            || {
+                status.send_modify(|s| {
+                    if s.generation == generation {
+                        s.mns = true;
+                    }
+                });
+            },
+            |e| {
+                if inbox::current(&e, generation) && events.try_send(e).is_err() {
+                    callback_loss(&status, generation, &lost, false);
+                }
+            },
+        )
+        .await;
+        callback_loss(&status, generation, &lost, true);
+    }
+}
+
+pub(super) async fn contacts(phone: Address) -> Result<Vec<(String, String)>> {
+    let stream = open_secure(phone, Uuid16::PBAP).await.map_err(|_| Error)?;
+    let snapshot = tuxt_pbap::pull(stream, Limits::default(), Default::default())
+        .await
+        .map_err(|_| Error)?;
+    expand(snapshot)
+}
+
+pub(super) fn expand(snapshot: tuxt_pbap::Snapshot) -> Result<Vec<(String, String)>> {
+    let mut remaining = 8 * 1024 * 1024usize;
+    let mut rows = Vec::new();
+    for card in snapshot.cards {
+        if !card.usable() {
+            continue;
+        }
+        let name = card
+            .formatted_name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| {
+                [card.given, card.family]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+        for address in card
+            .phones
+            .into_iter()
+            .filter(|a| a.bytes().any(|b| b.is_ascii_digit()))
+        {
+            if name.len() > 2048
+                || address.len() > 512
+                || rows.len() >= 65536
+                || name.chars().chain(address.chars()).any(char::is_control)
+            {
+                return Err(Error);
+            }
+            remaining = remaining
+                .checked_sub(name.len() + address.len())
+                .ok_or(Error)?;
+            rows.push((name.clone(), address));
+        }
+    }
+    if rows.is_empty() {
+        return Err(Error);
+    }
+    Ok(rows)
+}
+
+/// Fixed diagnostic stages. No remote values are included.
+#[derive(Debug, PartialEq, Eq)]
+pub enum InboxCheckError {
+    Peer,
+    Transport,
+    Refused,
+    Navigation,
+    Size,
+    Listing,
+    ShortPage,
+    MovingWindow,
+    Mismatch,
+    ShortSample,
+    ChangedSample,
+    EnterOutbox,
+    ReturnInbox,
+    Registration,
+    Callback,
+    Unregister,
+    Disconnect,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Probe {
+    Navigation,
+    Size,
+    Listing,
+    Overlap,
+    FolderRoundTrip,
+}
+
+/// Verify inbox navigation without pairing, MNS, listings or a sync worker.
+pub async fn check_inbox(device: &bluer::Device) -> std::result::Result<(), InboxCheckError> {
+    probe(device, Probe::Navigation).await
+}
+
+/// Like check_inbox, additionally request a count without any listing rows.
+pub async fn check_inbox_size(device: &bluer::Device) -> std::result::Result<(), InboxCheckError> {
+    probe(device, Probe::Size).await
+}
+
+/// Validate a one-entry listing request without retrieving any messages.
+pub async fn check_inbox_listing(
+    device: &bluer::Device,
+) -> std::result::Result<(), InboxCheckError> {
+    probe(device, Probe::Listing).await
+}
+
+/// Check overlapping pages without requesting subjects or retrieving messages.
+pub async fn check_inbox_overlap(
+    device: &bluer::Device,
+) -> std::result::Result<(), InboxCheckError> {
+    probe(device, Probe::Overlap).await
+}
+
+/// Follow the M1 no-send folder round trip with no listing or notification request.
+pub async fn check_folder_round_trip(
+    device: &bluer::Device,
+) -> std::result::Result<(), InboxCheckError> {
+    probe(device, Probe::FolderRoundTrip).await
+}
+
+async fn probe(device: &bluer::Device, mode: Probe) -> std::result::Result<(), InboxCheckError> {
+    navigate_inbox(open_probe(device).await?, mode).await
+}
+
+/// Open two independent MAP sessions against the same selected phone.
+/// Closing a MAP session never requests a Bluetooth disconnect.
+pub async fn check_inbox_sessions(
+    device: &bluer::Device,
+) -> std::result::Result<(), InboxCheckError> {
+    compare_sessions(|| open_probe(device)).await
+}
+
+async fn open_probe(device: &bluer::Device) -> std::result::Result<Stream, InboxCheckError> {
+    let address = device.address();
+    if address == Address::any()
+        || !device.is_paired().await.unwrap_or(false)
+        || device.is_blocked().await.unwrap_or(true)
+        || !device.is_connected().await.unwrap_or(false)
+    {
+        return Err(InboxCheckError::Peer);
+    }
+    open_secure(address, Uuid16::MAP).await
+}
+
+async fn probe_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+) -> std::result::Result<Client<S>, InboxCheckError> {
+    let limits = Limits {
+        response_bytes: 4096,
+        continuations: 0,
+        ..Limits::default()
+    };
+    Client::connect(stream, limits, Mailbox::Inbox)
+        .await
+        .map_err(|err| match err {
+            tuxt_map::Error::Obex(tuxt_obex::Error::Refused(_)) => InboxCheckError::Refused,
+            tuxt_map::Error::Navigation(..) => InboxCheckError::Navigation,
+            _ => InboxCheckError::Transport,
+        })
+}
+
+pub(super) async fn compare_sessions<S, F>(
+    mut open: impl FnMut() -> F,
+) -> std::result::Result<(), InboxCheckError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    F: Future<Output = std::result::Result<S, InboxCheckError>>,
+{
+    async fn sample<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        stream: S,
+    ) -> std::result::Result<tuxt_map::ListingSample, InboxCheckError> {
+        let mut client = probe_client(stream).await?;
+        let page = client.listing_sample().await;
+        let closed = client.disconnect().await;
+        let page = page.map_err(|_| InboxCheckError::Listing)?;
+        closed.map_err(|_| InboxCheckError::Disconnect)?;
+        page.ok_or(InboxCheckError::ShortSample)
+    }
+
+    let first = sample(open().await?).await?;
+    let second = sample(open().await?).await?;
+    if first != second {
+        return Err(InboxCheckError::ChangedSample);
+    }
+    Ok(())
+}
+
+pub(super) async fn navigate_inbox<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    mode: Probe,
+) -> std::result::Result<(), InboxCheckError> {
+    let mut client = probe_client(stream).await?;
+    let result = match mode {
+        Probe::Navigation => Ok(()),
+        Probe::FolderRoundTrip => {
+            let outbox = client
+                .select(Mailbox::Outbox)
+                .await
+                .map_err(|_| InboxCheckError::EnterOutbox)?;
+            client = outbox
+                .select(Mailbox::Inbox)
+                .await
+                .map_err(|_| InboxCheckError::ReturnInbox)?;
+            Ok(())
+        }
+        Probe::Size => client
+            .listing_size()
+            .await
+            .map(|_| ())
+            .map_err(|_| InboxCheckError::Size),
+        Probe::Listing => client
+            .check_listing()
+            .await
+            .map_err(|_| InboxCheckError::Listing),
+        Probe::Overlap => match client.check_overlap().await {
+            Ok(tuxt_map::Overlap::Verified) => Ok(()),
+            Ok(tuxt_map::Overlap::ShortPage) => Err(InboxCheckError::ShortPage),
+            Ok(tuxt_map::Overlap::MovingWindow) => Err(InboxCheckError::MovingWindow),
+            Ok(tuxt_map::Overlap::Mismatch) => Err(InboxCheckError::Mismatch),
+            Err(_) => Err(InboxCheckError::Listing),
+        },
+    };
+    let closed = client.disconnect().await;
+    if result != Err(InboxCheckError::Listing) && result != Err(InboxCheckError::Size) {
+        closed.map_err(|_| InboxCheckError::Disconnect)?;
+    }
+    result
+}
+
+/// Exercise the production callback listener without starting a retrieval actor.
+pub async fn check_notifications(
+    device: &bluer::Device,
+) -> std::result::Result<(), InboxCheckError> {
+    let session = bluer::Session::new()
+        .await
+        .map_err(|_| InboxCheckError::Registration)?;
+    let profile = register(&session)
+        .await
+        .map_err(|_| InboxCheckError::Registration)?;
+    let stream = open_probe(device).await?;
+    let (events, receiver) = mpsc::channel(1);
+    drop(receiver);
+    let (status, ready) = watch::channel(Status {
+        generation: 1,
+        ..Status::default()
+    });
+    tokio::select! {
+        result = notification_round_trip(stream, ready) => result,
+        () = listen(profile, device.address(), 1, events, status, Arc::new(AtomicBool::new(false))) => Err(InboxCheckError::Callback),
+    }
+}
+
+pub(super) async fn notification_round_trip<
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+>(
+    stream: S,
+    mut ready: watch::Receiver<Status>,
+) -> std::result::Result<(), InboxCheckError> {
+    let mut client = probe_client(stream).await?;
+    client
+        .notifications(true)
+        .await
+        .map_err(|_| InboxCheckError::Registration)?;
+    let connected = matches!(
+        timeout(Duration::from_secs(15), ready.wait_for(|s| s.mns)).await,
+        Ok(Ok(_))
+    );
+    client
+        .notifications(false)
+        .await
+        .map_err(|_| InboxCheckError::Unregister)?;
+    client
+        .disconnect()
+        .await
+        .map_err(|_| InboxCheckError::Disconnect)?;
+    connected.then_some(()).ok_or(InboxCheckError::Callback)
+}

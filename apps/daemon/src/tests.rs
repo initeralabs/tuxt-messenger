@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+pub fn dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+use crate::{
+    keys::Vault,
+    paths::Instance,
+    phone::Phone,
+    server::{self, Policy},
+    service::Service,
+};
+use async_trait::async_trait;
+use std::{
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
+use tuxt_bluetooth::{Event, Outcome, Status};
+use tuxt_client::{Client, Error, Method};
+use tuxt_core::{Evidence, Observation, Uuid};
+use tuxt_storage::{Contact, Key, Mode, Route, SendRequest};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct Fake {
+    key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    locked: AtomicBool,
+    status: Mutex<Status>,
+    attempts: AtomicUsize,
+    uncertain: AtomicBool,
+    pause: AtomicBool,
+    lock_before_write: AtomicBool,
+    lose_map_on_fetch: AtomicBool,
+    before_guard: Option<Arc<Notify>>,
+    written: Notify,
+    resume: Notify,
+}
+
+#[async_trait]
+impl Vault for Fake {
+    async fn fetch(&self, mode: Mode, _interactive: bool) -> tuxt_storage::Result<Key> {
+        if self.locked.load(Ordering::Acquire) {
+            return Err(tuxt_storage::Error::Locked);
+        }
+        if self.lose_map_on_fetch.swap(false, Ordering::AcqRel) {
+            self.status.lock().unwrap().map = false;
+        }
+        let mut key = self.key.lock().unwrap();
+        if mode == Mode::Create {
+            assert!(key.is_none());
+            let mut secret = Zeroizing::new([0; 32]);
+            getrandom::fill(secret.as_mut()).unwrap();
+            *key = Some(secret);
+        }
+        key.clone().map(Key).ok_or(tuxt_storage::Error::MissingKey)
+    }
+}
+
+#[async_trait]
+impl Phone for Fake {
+    fn status(&self) -> Status {
+        *self.status.lock().unwrap()
+    }
+    async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
+        let mut s = self.status.lock().unwrap();
+        if pair {
+            assert!(!s.map);
+        }
+        s.scope = Some(route.scope);
+        s.paired = true;
+        s.map = true;
+        Ok(())
+    }
+    async fn disconnect(&self) -> Result<(), Error> {
+        *self.status.lock().unwrap() = Status::default();
+        Ok(())
+    }
+    async fn contacts(&self) -> Result<Vec<Contact>, Error> {
+        Ok(vec![Contact {
+            name: token(),
+            address: token(),
+        }])
+    }
+    async fn submit(&self, request: SendRequest, guard: tuxt_bluetooth::DispatchGuard) -> Outcome {
+        assert!(self.status().scope == Some(request.scope));
+        if self.lock_before_write.load(Ordering::Acquire) {
+            self.locked.store(true, Ordering::Release);
+        }
+        if let Some(ready) = &self.before_guard {
+            ready.notify_one();
+            self.resume.notified().await;
+        }
+        if !guard.await {
+            return Outcome::Failed;
+        }
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        self.written.notify_one();
+        if self.pause.load(Ordering::Acquire) {
+            self.resume.notified().await;
+        }
+        if self.uncertain.load(Ordering::Acquire) {
+            Outcome::Unknown
+        } else {
+            Outcome::Accepted
+        }
+    }
+}
+
+fn token() -> String {
+    Uuid::now_v7().to_string()
+}
+
+fn send(request_id: &str, body: &str) -> Method {
+    Method::Send {
+        request_id: request_id.into(),
+        recipient: format!("{}@example.invalid", request_id),
+        text: body.into(),
+    }
+}
+
+struct Harness {
+    service: Arc<Service>,
+    policy: Arc<Policy>,
+    stop: oneshot::Sender<()>,
+    run: JoinHandle<()>,
+}
+
+impl Harness {
+    async fn start(base: &Path, fake: Arc<Fake>) -> (Self, Client, Client) {
+        let instance = Instance::bind(base, base).unwrap();
+        let service = Arc::new(Service::new(instance.data.clone(), fake.clone(), fake));
+        let policy = Arc::new(Policy::local(std::env::current_exe().unwrap()));
+        let (stop, until) = oneshot::channel();
+        let api = service.clone();
+        let grants = policy.clone();
+        let run = tokio::spawn(async move {
+            server::serve(&instance.listener, api.clone(), grants, async move {
+                let _ = until.await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            api.shutdown().await.unwrap();
+        });
+        let socket = base.join("tuxt/tuxt.sock");
+        let a = Client::connect(&socket).await.unwrap();
+        let b = Client::connect(&socket).await.unwrap();
+        (
+            Self {
+                service,
+                policy,
+                stop,
+                run,
+            },
+            a,
+            b,
+        )
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        timeout(Duration::from_secs(5), self.run)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+async fn setup(client: &mut Client) {
+    client.call(Method::Setup).await.unwrap();
+    client
+        .call(Method::Pair { locator: token() })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn two_clients_restart_offline_replay_and_cached_search() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut first).await;
+    let contacts = first
+        .call(Method::Contacts { refresh: true })
+        .await
+        .unwrap();
+    let id = token();
+    let text = token();
+    let (result, watch) = tokio::join!(
+        first.call(send(&id, &text)),
+        second.call(Method::Watch { after: 0 })
+    );
+    let sent = result.unwrap();
+    assert!(sent["status"] == "accepted" && sent["message_id"] == watch.unwrap()["message_id"]);
+    let (a, b) = tokio::join!(
+        first.call(Method::Messages { address: None }),
+        second.call(Method::Conversations)
+    );
+    let snapshot = a.unwrap();
+    assert!(
+        snapshot == b.unwrap()
+            && snapshot["sequence"] == 3
+            && snapshot["rows"][0]["status"] == "accepted"
+    );
+    server.stop().await;
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    assert!(
+        first
+            .call(Method::Search {
+                query: text.clone()
+            })
+            .await
+            .unwrap()
+            == snapshot
+    );
+    assert!(
+        first
+            .call(Method::Contacts { refresh: false })
+            .await
+            .unwrap()
+            == contacts
+    );
+    assert!(second.call(send(&id, &text)).await.unwrap() == sent);
+    assert!(matches!(
+        second.call(send(&id, &token())).await,
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        second.call(send(&token(), &text)).await,
+        Err(Error::Offline)
+    ));
+    assert!(matches!(
+        first.call(Method::Watch { after: 4 }).await,
+        Err(Error::Expired)
+    ));
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn locked_or_replaced_secret_blocks_reads_and_submission() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    fake.locked.store(true, Ordering::Release);
+    assert!(matches!(
+        client.call(Method::Setup).await,
+        Err(Error::Locked)
+    ));
+    assert!(!base.path().join("tuxt/history.db").exists());
+    fake.locked.store(false, Ordering::Release);
+    setup(&mut client).await;
+    let mut group = send(&token(), &token());
+    if let Method::Send { recipient, .. } = &mut group {
+        recipient.push(',');
+        recipient.push_str(&token());
+    }
+    assert!(matches!(client.call(group).await, Err(Error::Invalid)));
+    fake.key.lock().unwrap().as_mut().unwrap()[0] ^= 1;
+    assert!(matches!(
+        client.call(send(&token(), &token())).await,
+        Err(Error::Locked)
+    ));
+    fake.key.lock().unwrap().as_mut().unwrap()[0] ^= 1;
+    assert!(matches!(
+        client.call(Method::Conversations).await,
+        Err(Error::Locked)
+    ));
+    client.call(Method::Unlock).await.unwrap();
+    client.call(Method::Connect).await.unwrap();
+    fake.locked.store(true, Ordering::Release);
+    assert!(matches!(
+        client.call(send(&token(), &token())).await,
+        Err(Error::Locked)
+    ));
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn lost_client_response_and_lost_ack_never_repeat_the_write() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, mut other) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    fake.uncertain.store(true, Ordering::Release);
+    fake.pause.store(true, Ordering::Release);
+    let id = token();
+    let text = token();
+    let request = send(&id, &text);
+    let caller = tokio::spawn(async move { client.call(request).await });
+    timeout(Duration::from_secs(5), fake.written.notified())
+        .await
+        .unwrap();
+    caller.abort();
+    let _ = caller.await;
+    let claim = other.call(send(&id, &text)).await.unwrap();
+    assert!(claim["status"] == "submitting");
+    fake.resume.notify_one();
+    let event = other.call(Method::Watch { after: 2 }).await.unwrap();
+    assert!(event["sequence"] == 3);
+    server.stop().await;
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    let replay = client.call(send(&id, &text)).await.unwrap();
+    assert!(replay["status"] == "unknown" && replay["message_id"] == claim["message_id"]);
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+fn incoming(fake: &Fake) -> Observation {
+    Observation {
+        scope: fake.status().scope.unwrap(),
+        external_id: token().into_bytes(),
+        checkpoint: 1,
+        evidence: Evidence {
+            body: token(),
+            sender: Some(token()),
+            alternate_sender: None,
+            service: tuxt_core::Service::Unknown,
+            source_ms: None,
+            observed_ms: 1,
+        },
+    }
+}
+
+#[tokio::test]
+async fn received_message_survives_restart_and_reconnect_scan_without_duplicate_event() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut first).await;
+    let mut observation = incoming(&fake);
+    let inject = |server: Arc<Service>, observation| async move {
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(Event::Observation {
+            generation: 0,
+            observation,
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        server.receive(rx).await;
+    };
+    let (event, ()) = tokio::join!(
+        first.call(Method::Watch { after: 0 }),
+        inject(server.service.clone(), observation.clone())
+    );
+    let event = event.unwrap();
+    let (a, b) = tokio::join!(
+        first.call(Method::Messages { address: None }),
+        second.call(Method::Conversations)
+    );
+    let snapshot = a.unwrap();
+    let row = &snapshot["rows"][0];
+    assert!(snapshot == b.unwrap() && snapshot["sequence"] == 1);
+    assert!(event["sequence"] == 1 && event["message_id"] == row["message_id"]);
+    assert!(row["text"] == observation.evidence.body && row["status"] == "received");
+    server.stop().await;
+
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    let cached = first
+        .call(Method::Search {
+            query: observation.evidence.body.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(cached == snapshot);
+    second.call(Method::Connect).await.unwrap();
+    observation.checkpoint += 1;
+    observation.evidence.observed_ms += 1;
+    inject(server.service.clone(), observation).await;
+    assert!(
+        first
+            .call(Method::Messages { address: None })
+            .await
+            .unwrap()
+            == snapshot
+    );
+    assert!(second.call(Method::Status).await.unwrap()["sequence"] == 1);
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stale_observations_and_revoked_watch_access() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, mut watcher) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let (tx, rx) = mpsc::channel(2);
+    let observation = incoming(&fake);
+    tx.send(Event::Observation {
+        generation: 1,
+        observation: observation.clone(),
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    server.service.receive(rx).await;
+    assert!(client.call(Method::Status).await.unwrap()["sequence"] == 0);
+    let watch = tokio::spawn(async move { watcher.call(Method::Watch { after: 0 }).await });
+    tokio::task::yield_now().await;
+    server.policy.revoke();
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(Event::Observation {
+        generation: 0,
+        observation,
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    server.service.receive(rx).await;
+    assert!(matches!(watch.await.unwrap(), Err(Error::Forbidden)));
+    assert!(
+        server
+            .service
+            .handle(Method::Status, &server.policy)
+            .await
+            .unwrap()["sequence"]
+            == 1
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn lock_after_claim_prevents_external_write() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    fake.lock_before_write.store(true, Ordering::Release);
+    let request = token();
+    let text = token();
+    let result = client.call(send(&request, &text)).await.unwrap();
+    assert!(result["status"] == "failed");
+    fake.locked.store(false, Ordering::Release);
+    client.call(Method::Unlock).await.unwrap();
+    assert!(client.call(send(&request, &text)).await.unwrap() == result);
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn revocation_after_claim_prevents_the_external_write() {
+    let base = dir();
+    let ready = Arc::new(Notify::new());
+    let fake = Arc::new(Fake {
+        before_guard: Some(ready.clone()),
+        ..Fake::default()
+    });
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let id = token();
+    let text = token();
+    let request = send(&id, &text);
+    let caller = tokio::spawn(async move { client.call(request).await });
+    timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .unwrap();
+    server.policy.revoke();
+    fake.resume.notify_one();
+    assert!(matches!(caller.await.unwrap(), Err(Error::Forbidden)));
+    server.stop().await;
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    let receipt = client.call(send(&id, &text)).await.unwrap();
+    assert!(receipt["status"] == "failed");
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn link_loss_during_key_check_drops_stale_observation() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(Event::Observation {
+        generation: fake.status().generation(),
+        observation: incoming(&fake),
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    fake.lose_map_on_fetch.store(true, Ordering::Release);
+    server.service.receive(rx).await;
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status["sequence"] == 0 && status["map"] == false);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn cancellation_while_another_send_owns_the_session_wins_before_claim() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut first).await;
+    let mut observer = Client::connect(base.path().join("tuxt/tuxt.sock"))
+        .await
+        .unwrap();
+    fake.pause.store(true, Ordering::Release);
+    let active = tokio::spawn(async move { first.call(send(&token(), &token())).await });
+    timeout(Duration::from_secs(5), fake.written.notified())
+        .await
+        .unwrap();
+    let id = token();
+    let text = token();
+    let request = send(&id, &text);
+    let pending = tokio::spawn(async move { second.call(request).await });
+    let event = observer.call(Method::Watch { after: 2 }).await.unwrap();
+    let cancelled = observer
+        .call(Method::Cancel {
+            message_id: event["message_id"].as_str().unwrap().to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(cancelled["status"] == "cancelled");
+    fake.pause.store(false, Ordering::Release);
+    fake.resume.notify_one();
+    assert!(active.await.unwrap().unwrap()["status"] == "accepted");
+    assert!(pending.await.unwrap().unwrap() == cancelled);
+    assert!(observer.call(send(&id, &text)).await.unwrap() == cancelled);
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}

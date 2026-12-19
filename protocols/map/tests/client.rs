@@ -310,3 +310,122 @@ async fn peer_timeouts_and_server_failures_are_not_definitive_rejections() {
         assert!(peer.read().await.is_err());
     }
 }
+
+#[tokio::test]
+async fn size_only_requests_zero_entries_and_requires_one_valid_size() {
+    let (mut client, mut peer) = connect(Mailbox::Inbox).await;
+    for size in [0u16, 257, u16::MAX] {
+        let [hi, lo] = size.to_be_bytes();
+        peer.write(0xa0, &field(0x4c, &[0x0d, 1, 0, 0x12, 2, hi, lo]))
+            .await
+            .unwrap();
+        assert_eq!(client.listing_size().await, Ok(size));
+        let packet = peer.read().await.unwrap();
+        assert_eq!(packet.code, 0x83);
+        assert_eq!(
+            packet.payload,
+            [
+                ID.to_vec(),
+                field(0x42, b"x-bt/MAP-msg-listing\0"),
+                field(1, &[]),
+                field(0x4c, &[1, 2, 0, 0])
+            ]
+            .concat()
+        );
+    }
+    let valid = field(0x4c, &[0x12, 2, 0, 0]);
+    for invalid in [
+        vec![],
+        field(0x4c, &[0x12, 1, 0]),
+        field(0x4c, &[0x12, 2, 0]),
+        [valid.clone(), valid.clone()].concat(),
+        [valid, field(0x49, &[1])].concat(),
+    ] {
+        peer.write(0xa0, &invalid).await.unwrap();
+        assert_eq!(client.listing_size().await, Err(Error::InvalidListing));
+        assert_eq!(peer.read().await.unwrap().code, 0x83);
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_listing_requests_only_datetime_and_at_most_one_entry() {
+    let (mut client, mut peer) = connect(Mailbox::Inbox).await;
+    let row = format!(r#"<msg handle="{:x}"/>"#, u64::MAX);
+    for (rows, valid) in [
+        (String::new(), true),
+        (row.clone(), true),
+        (row.repeat(2), false),
+        ("<msg/>".into(), false),
+    ] {
+        let xml = format!("<MAP-msg-listing>{rows}</MAP-msg-listing>");
+        peer.write(0xa0, &field(0x49, xml.as_bytes()))
+            .await
+            .unwrap();
+        assert_eq!(client.check_listing().await.is_ok(), valid);
+        let packet = peer.read().await.unwrap();
+        assert_eq!(packet.code, 0x83);
+        assert_eq!(
+            packet.payload,
+            [
+                ID.to_vec(),
+                field(0x42, b"x-bt/MAP-msg-listing\0"),
+                field(1, &[]),
+                field(0x4c, &[1, 2, 0, 1, 2, 2, 0, 0, 16, 4, 0, 0, 0, 2])
+            ]
+            .concat()
+        );
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_overlap_checks_offsets_handles_and_movement() {
+    use tuxt_map::Overlap;
+    let (mut client, mut peer) = connect(Mailbox::Inbox).await;
+    let a = 10;
+    let b = 11;
+    for (first, overlap, last, expected) in [
+        (vec![a, b], vec![b], vec![a, b], Overlap::Verified),
+        (vec![], vec![], vec![], Overlap::ShortPage),
+        (vec![a], vec![], vec![], Overlap::ShortPage),
+        (vec![a, a], vec![], vec![], Overlap::Mismatch),
+        (vec![a, b], vec![a], vec![a, b], Overlap::Mismatch),
+        (vec![a, b], vec![], vec![a, b], Overlap::Mismatch),
+        (vec![a, b], vec![b], vec![b, a], Overlap::MovingWindow),
+    ] {
+        let mut requests = vec![(0, 2, first)];
+        if !last.is_empty() {
+            requests.extend([(1, 1, overlap), (0, 2, last)]);
+        }
+        let server = async {
+            for (offset, count, ids) in requests {
+                let packet = peer.read().await.unwrap();
+                assert_eq!(packet.code, 0x83);
+                assert_eq!(
+                    packet.payload,
+                    [
+                        ID.to_vec(),
+                        field(0x42, b"x-bt/MAP-msg-listing\0"),
+                        field(1, &[]),
+                        field(0x4c, &[1, 2, 0, count, 2, 2, 0, offset, 16, 4, 0, 0, 0, 2])
+                    ]
+                    .concat()
+                );
+                let mut xml = String::from("<MAP-msg-listing>");
+                for id in ids {
+                    let value = if offset == 0 {
+                        format!("{id:x}")
+                    } else {
+                        format!("{id:016X}")
+                    };
+                    xml.push_str(&format!(r#"<msg handle="{value}"/>"#));
+                }
+                xml.push_str("</MAP-msg-listing>");
+                peer.write(0xa0, &field(0x49, xml.as_bytes()))
+                    .await
+                    .unwrap();
+            }
+        };
+        let (actual, ()) = tokio::join!(client.check_overlap(), server);
+        assert_eq!(actual, Ok(expected));
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "tuxt-cli"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "tuxt"
+path = "src/main.rs"
+
+[dependencies]
+tuxt-client = { path = "../../crates/client" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+uuid = { version = "1", features = ["v7","serde"] }
+serde = { version = "1", features = ["derive"] }

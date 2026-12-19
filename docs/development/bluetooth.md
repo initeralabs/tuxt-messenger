@@ -1,0 +1,134 @@
+# M2 · One phone over BlueZ
+
+[Provider](../../crates/providers/bluetooth/src/lib.rs) · [M1 protocols](m1.md) · [M0 evidence](../research/m0.md) · [Hardware matrix](../research/hardware.md)
+
+The in-process provider starts idle. The daemon supplies one explicit device
+locator and a stable store scope. It must authorize each action, persist the
+binding and reject stale observations by generation and scope before writing.
+The provider has no database, credential or network service dependency.
+The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
+
+## Connection and permissions
+
+- Use the default powered BlueZ adapter and a canonical Bluetooth address.
+  Alias matching is unsupported. Explicit pairing discovers that target if
+  necessary and delegates confirmation to the system's BlueZ agent. Reuse
+  requires an existing bond. No adapter power changes or bond removal.
+- Advertise authenticated MNS with the public browse group before pairing.
+  If MAP connection fails, keep the advertisement until retry or disconnect
+  so the user can enable Show Notifications. Explicit reconnect repeats
+  channel discovery and notification registration with a fresh generation.
+- Reject blocked bonds. Verify the RFCOMM peer and socket security on
+  MAP, PBAP and MNS connections. Check the callback's BlueZ device. MNS
+  acknowledges valid reports before attempting to enqueue retrievals.
+  Only current NewMessage events for the default MAS and an inbox or missing
+  folder are eligible. Overflow of the 32-entry callback queue immediately
+  flags a gap. Loss during a scan stays visible until a later full pass. Account for the M2 assumption of one default MAS per phone.
+  The SDP library resolves a channel without exposing store identity.
+  Callbacks for instances other than zero are ignored. Multiple stores,
+  replacement of a bond and detecting store resets remain unsupported.
+- Status reports the last known pairing, active MAP session, connected MNS
+  callback, successful PBAP refresh in this session and scan uncertainty.
+  ANCS stays disabled. PBAP only runs on explicit refresh. A failed refresh
+  leaves the daemon's prior snapshot intact. Expanded name and number pairs
+  have an 8 MiB aggregate limit and at most 65,536 rows.
+
+## Reconciliation and submission
+
+A 16-command actor owns navigation and all MAP operations. Connection has a
+90-second budget. Explicit sync, the initial scan after connect, 60-second
+polls and notification work use 45-second operation budgets. PBAP also has
+a 45-second budget. MNS runs independently. The actor disconnects on
+interrupted MAP I/O. Recovery requires a new connection.
+
+Use the M1 overlapping scan with 32 rows per page, eight pages per pass,
+one restart on movement and 128 unique handles. A supplemental listing
+supplies sender evidence. Ignore whitespace-only sender candidates. After
+a malformed or refused retrieval, flag a gap, finish the scheduled handles
+and try unseen supplemental entries within the same 128-handle limit.
+The observation channel holds 32 entries. Backpressure beyond one second marks
+a gap for the next scan. Scan success covers the visible window only.
+Use the numeric handle as eight big-endian bytes within scope. The local
+observation time supplies progress, with storage retaining the maximum.
+This timestamp cannot establish completeness or justify skipping pages.
+Sender disagreements remain ambiguous, service stays unknown and no local
+deletion or submission outcome follows from an absent row.
+
+Submit only a single prevalidated destination after the daemon commits a
+claim. Verify route and generation again at dispatch. Each folder change
+has a 30-second budget. After selecting Outbox, the actor awaits a fresh
+daemon authorization and storage check for up to 12 seconds. Denial or
+timeout drops the session without a PUT. Use one M1 attempt, retain acceptance across failed
+navigation back to the inbox and discard the link on an unknown outcome.
+No send retries or reconnect queue.
+
+## Evidence
+
+Run `cargo test --locked -p tuxt-bluetooth`. Tests use in-memory streams
+and generated synthetic inputs. They cover stale callbacks, scope checks,
+inbox evidence, malformed retrieval recovery, contact size limits, offline
+rejection, pre-PUT guard denial and timeout, lost acknowledgements and navigation failures. They do not
+establish phone compatibility, permission behavior, MNS registration,
+live pairing or operation with Linux IP disabled. Follow the private
+hardware validation rules separately and obtain fresh authorization for
+every submission.
+
+## Private read-only connection checks
+
+Build with `cargo build --locked -p tuxt-bluetooth --example m2-inbox-check`.
+With the daemon stopped, run `tools/m2-inbox-check.bash` for navigation
+only or `tools/m2-inbox-size.bash` for the size-only request. Use the hidden
+prompt in a private terminal. These checks require a paired, connected,
+unblocked device and never start the sync worker or register notifications.
+
+Step 7 follows the [M0 size-only pagination observation](../research/m0.md#inbox-history-and-pagination--2026-12-18).
+It asks for zero listing entries and requires one two-byte MessagesListingSize.
+The probe accepts zero, suppresses the count and rejects nonempty bodies,
+missing or ambiguous sizes and continuation responses. It never falls back
+to a listing. A pass describes the visible window only.
+
+Step 8 uses `tools/m2-inbox-listing.bash` to check one bounded listing GET.
+Following the [M0 pagination check](../research/m0.md#inbox-history-and-pagination--2026-12-18),
+the field mask requests only datetime alongside the required handle.
+A zero mask enables all fields in [one other MAP implementation](https://android.googlesource.com/platform/packages/apps/Bluetooth/+/2821eb9d5e09111c988a574aabf8ce3bbe9096e7/src/com/android/bluetooth/map/BluetoothMapContent.java#2222).
+The phone may return extra metadata. The helper discards the parsed result
+in memory. A valid empty page passes. Missing or malformed handles, excess
+rows, continuations and responses exceeding 4096 bytes fail the check.
+There is no follow-up message retrieval or notification registration.
+
+Step 9 uses `tools/m2-inbox-overlap.bash` to check the same metadata mask
+with the [M0 overlap procedure](../research/m0.md#inbox-history-and-pagination--2026-12-18).
+Request up to two entries at offset zero, one at offset one and the leading
+page again. Compare numeric identifiers in memory only. A short first page
+or a changed leading page is inconclusive. Duplicate leading identifiers
+or a missing or mismatched overlap on a stable page require review. There
+is no retry, and agreement cannot establish complete history.
+
+Step 10 uses `tools/m2-inbox-sessions.bash` to compare the leading pair of
+numeric identifiers in two independent MAP sessions on the same paired peer.
+It closes the first session before opening the second. Each session uses
+one metadata-only listing with the Step 8 mask. Reordering and equivalent
+hexadecimal encodings do not affect the comparison. A short page or a
+changed pair is inconclusive. Duplicate identifiers require review.
+This follows the [M0 identity observation](../research/m0.md#incoming-imessage-identity-and-duplicate-events--2026-12-18).
+It does not test a physical Bluetooth disconnect or lifetime uniqueness.
+
+Step 11 uses `tools/m2-folder-check.bash` to repeat the folder navigation
+from the [M1 no-send check](../../tools/m1-check/README.md#no-send-check).
+The helper opens Inbox, selects Outbox, returns to Inbox and disconnects.
+All SETPATH requests prohibit folder creation. There are no GET or PUT
+operations, message submissions, notification registrations or local history
+writes. Refusal ends the session. Successful navigation alone cannot
+establish permission to submit a message.
+
+## Private notification check
+
+Step 12 uses `tools/m2-mns-check.bash` with the same build, hidden input and
+stopped daemon. It temporarily advertises MNS and uses MAP notification
+registration and unregistration PUTs. Neither operation submits a message.
+The production listener checks the peer and socket security before
+accepting the MNS handshake. The probe discards events without starting
+the retrieval worker. It waits up to 15 seconds for readiness and requests
+unregistration even on callback timeout, then disconnects. Transport
+failure or the outer deadline can interrupt cleanup. A pass establishes
+callback connectivity only. See the [hardware record](../research/hardware.md).

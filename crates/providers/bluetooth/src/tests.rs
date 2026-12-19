@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use tokio::io::{DuplexStream, duplex};
+use tuxt_core::{Service, Uuid};
+use tuxt_map::Handle;
+use tuxt_obex::{Codec, session::Limits};
+
+fn scope() -> Scope {
+    Scope {
+        provider: Uuid::now_v7(),
+        account: Uuid::now_v7(),
+        device: Uuid::now_v7(),
+        store: Uuid::now_v7(),
+    }
+}
+
+#[test]
+fn stale_callbacks_and_queued_observations_are_rejected() {
+    let mut callback = mns::Event {
+        generation: 2,
+        instance: 0,
+        kind: mns::Kind::NewMessage,
+        handle: Some(Handle::parse(&format!("{:x}", 3)).unwrap()),
+        folder: None,
+    };
+    assert!(!inbox::current(&callback, 3));
+    assert!(inbox::current(&callback, 2));
+    callback.folder = Some("telecom/msg/sent".into());
+    assert!(!inbox::current(&callback, 2));
+    callback.folder = None;
+    callback.instance = 1;
+    assert!(!inbox::current(&callback, 2));
+    let route = scope();
+    let mut status = Status {
+        generation: 2,
+        map: true,
+        scope: Some(route),
+        ..Status::default()
+    };
+    assert!(status.current(2, route));
+    assert!(!status.current(1, route));
+    assert!(!status.current(2, scope()));
+    status.map = false;
+    assert!(!status.current(2, route));
+}
+
+#[tokio::test]
+async fn no_radio_or_submission_on_start() {
+    let (provider, mut events) = Provider::start();
+    assert!(!provider.status().map);
+    assert!(provider.sync().await.is_err());
+    assert!(provider.refresh_contacts().await.is_err());
+    let recipient = format!("{}@example.invalid", Uuid::now_v7());
+    assert!(valid_recipient(&recipient));
+    assert!(!valid_recipient(&format!("{recipient},{recipient}")));
+    assert_eq!(
+        provider
+            .submit(
+                scope(),
+                recipient,
+                Uuid::now_v7().to_string(),
+                Box::pin(async { true })
+            )
+            .await,
+        Outcome::Failed
+    );
+    provider.disconnect().await.unwrap();
+    assert!(events.try_recv().is_err());
+}
+
+type Peer = Codec<DuplexStream>;
+async fn expect(peer: &mut Peer, code: u8, reply: &[u8]) {
+    assert_eq!(peer.read().await.unwrap().code, code);
+    peer.write(0xa0, reply).await.unwrap();
+}
+
+async fn handshake(peer: &mut Peer) {
+    expect(peer, 0x80, &[16, 0, 16, 0]).await;
+    for _ in 0..3 {
+        expect(peer, 0x85, &[]).await;
+    }
+}
+
+async fn link(stream: DuplexStream) -> Link<DuplexStream> {
+    let client = Client::connect(stream, Limits::default(), Mailbox::Inbox)
+        .await
+        .unwrap();
+    Link {
+        phone: Address::default(),
+        scope: scope(),
+        generation: 1,
+        client: Some(client),
+        listener: tokio::spawn(std::future::pending()),
+        lost: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+#[tokio::test]
+async fn submission_ack_survives_failed_navigation_and_lost_ack_is_unknown() {
+    for acknowledge in [true, false] {
+        let (io, peer) = duplex(128);
+        let server = async move {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for _ in 0..2 {
+                expect(&mut peer, 0x85, &[]).await;
+            }
+            assert_eq!(peer.read().await.unwrap().code, 0x82);
+            if acknowledge {
+                let digit = format!("{:x}", 7).as_bytes()[0];
+                peer.write(0xa0, &[1, 0, 7, 0, digit, 0, 0]).await.unwrap();
+                assert_eq!(peer.read().await.unwrap().code, 0x85);
+            }
+        };
+        let desktop = async move {
+            let mut link = link(io).await;
+            let recipient = format!("{}@example.invalid", Uuid::now_v7());
+            let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            assert_eq!(
+                link.submit(attempt, Box::pin(async { true })).await,
+                if acknowledge {
+                    Outcome::Accepted
+                } else {
+                    Outcome::Unknown
+                }
+            );
+            assert!(link.client.is_none());
+        };
+        tokio::join!(desktop, server);
+    }
+}
+
+async fn get(peer: &mut Peer, body: &str) {
+    let mut reply = vec![0x49];
+    reply.extend(((body.len() + 3) as u16).to_be_bytes());
+    reply.extend(body.as_bytes());
+    expect(peer, 0x83, &reply).await;
+}
+
+#[tokio::test]
+async fn scan_to_scoped_observation_preserves_disagreement() {
+    let (io, peer) = duplex(128);
+    let id = 17u64;
+    let body = Uuid::now_v7().to_string();
+    let first = Uuid::now_v7().to_string();
+    let second = Uuid::now_v7().to_string();
+    let server = async {
+        let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+        handshake(&mut peer).await;
+        let page = format!(
+            "<MAP-msg-listing><msg handle='{id:02X}' sender_addressing='{first}'/></MAP-msg-listing>"
+        );
+        for xml in [&page, "<MAP-msg-listing/>", &page, &page] {
+            get(&mut peer, xml).await;
+        }
+        let message = format!(
+            "BEGIN:BMSG\r\nVERSION:1.0\r\nSTATUS:UNREAD\r\nTYPE:SMS_GSM\r\nFOLDER:telecom/msg/inbox\r\nBEGIN:VCARD\r\nVERSION:2.1\r\nTEL:   \r\nTEL:{second}\r\nEMAIL:  \r\nEND:VCARD\r\nBEGIN:BENV\r\nBEGIN:BBODY\r\nCHARSET:UTF-8\r\nLENGTH:{}\r\nBEGIN:MSG\r\n{body}\r\nEND:MSG\r\nEND:BBODY\r\nEND:BENV\r\nEND:BMSG\r\n",
+            22 + body.len()
+        );
+        get(&mut peer, &message).await;
+    };
+    let desktop = async {
+        let mut link = link(io).await;
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(!inbox::sync(&mut link, &tx, None).await.unwrap());
+        let Event::Observation {
+            generation,
+            observation,
+        } = rx.try_recv().unwrap();
+        assert!(generation == 1 && observation.scope == link.scope);
+        assert!(observation.external_id == id.to_be_bytes());
+        assert!(observation.evidence.sender.as_ref() == Some(&second));
+        assert!(observation.evidence.alternate_sender.as_ref() == Some(&first));
+        assert!(
+            observation.evidence.service == Service::Unknown && observation.evidence.body == body
+        );
+    };
+    tokio::join!(desktop, server);
+}
+
+#[test]
+fn bounded_contact_expansion() {
+    let snapshot = tuxt_pbap::Snapshot {
+        cards: vec![tuxt_pbap::Card {
+            formatted_name: Some("x".repeat(2048)),
+            given: None,
+            family: None,
+            phones: vec![1.to_string(); 4096],
+        }],
+    };
+    assert!(transport::expand(snapshot).is_err());
+}
+
+#[tokio::test]
+async fn malformed_retrieval_does_not_hide_another_listing_row() {
+    exercise_malformed_retrieval(true).await;
+}
+
+#[tokio::test]
+async fn short_supplemental_page_does_not_discard_the_rest_of_a_scan() {
+    exercise_malformed_retrieval(false).await;
+}
+
+async fn exercise_malformed_retrieval(notification: bool) {
+    let (io, peer) = duplex(128);
+    let server = async {
+        let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+        handshake(&mut peer).await;
+        let page = format!(
+            "<MAP-msg-listing><msg handle='{:X}'/><msg handle='{:X}'/></MAP-msg-listing>",
+            4, 5
+        );
+        if notification {
+            get(&mut peer, &page).await;
+        } else {
+            let boundary = format!("<MAP-msg-listing><msg handle='{:X}'/></MAP-msg-listing>", 5);
+            for xml in [
+                &page,
+                &boundary,
+                "<MAP-msg-listing/>",
+                &page,
+                "<MAP-msg-listing/>",
+            ] {
+                get(&mut peer, xml).await;
+            }
+        }
+        // One malformed retrieval, then the next handle without a duplicate GET.
+        get(&mut peer, "").await;
+        let body = Uuid::now_v7().to_string();
+        let message = format!(
+            "BEGIN:BMSG\r\nVERSION:1.0\r\nSTATUS:UNREAD\r\nTYPE:SMS_GSM\r\nFOLDER:telecom/msg/inbox\r\nBEGIN:BENV\r\nBEGIN:BBODY\r\nCHARSET:UTF-8\r\nLENGTH:{}\r\nBEGIN:MSG\r\n{body}\r\nEND:MSG\r\nEND:BBODY\r\nEND:BENV\r\nEND:BMSG\r\n",
+            22 + body.len()
+        );
+        get(&mut peer, &message).await;
+    };
+    let desktop = async {
+        let mut link = link(io).await;
+        let (tx, mut rx) = mpsc::channel(1);
+        let callback = mns::Event {
+            generation: 1,
+            instance: 0,
+            kind: mns::Kind::NewMessage,
+            handle: Some(Handle::parse(&format!("{:x}", 4)).unwrap()),
+            folder: None,
+        };
+        assert!(
+            inbox::sync(&mut link, &tx, notification.then_some(callback))
+                .await
+                .unwrap()
+        );
+        let Event::Observation { observation, .. } = rx.try_recv().unwrap();
+        assert!(observation.external_id == 5u64.to_be_bytes());
+    };
+    tokio::join!(desktop, server);
+}
+
+#[tokio::test(start_paused = true)]
+async fn guard_denial_or_timeout_after_navigation_writes_no_put() {
+    for stall in [false, true] {
+        let (io, peer) = duplex(128);
+        let (ready, mut signal) = oneshot::channel();
+        let server = async move {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            expect(&mut peer, 0x85, &[]).await;
+            assert_eq!(peer.read().await.unwrap().code, 0x85);
+            ready.send(()).unwrap();
+            peer.write(0xa0, &[]).await.unwrap();
+            assert!(peer.read().await.is_err());
+        };
+        let desktop = async move {
+            let mut link = link(io).await;
+            let recipient = format!("{}@example.invalid", Uuid::now_v7());
+            let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            let guard = Box::pin(async move {
+                signal.try_recv().unwrap();
+                if stall {
+                    std::future::pending::<()>().await;
+                }
+                false
+            });
+            assert_eq!(link.submit(attempt, guard).await, Outcome::Failed);
+            assert!(link.client.is_none());
+        };
+        tokio::join!(desktop, server);
+    }
+}
+
+#[tokio::test]
+async fn read_only_check_only_connects_navigates_and_disconnects() {
+    let (stream, remote) = duplex(1024);
+    let phone = async {
+        let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+        handshake(&mut peer).await;
+        expect(&mut peer, 0x81, &[]).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport::navigate_inbox(stream, transport::Probe::Navigation),
+        phone
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test]
+async fn size_probe_uses_one_get_and_disconnects_even_on_missing_size() {
+    for valid in [true, false] {
+        let (stream, remote) = duplex(1024);
+        let phone = async {
+            let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            let response: &[u8] = if valid {
+                &[0x4c, 0, 7, 0x12, 2, 0, 0]
+            } else {
+                &[]
+            };
+            expect(&mut peer, 0x83, response).await;
+            expect(&mut peer, 0x81, &[]).await;
+        };
+        let (result, ()) = tokio::join!(
+            transport::navigate_inbox(stream, transport::Probe::Size),
+            phone
+        );
+        assert_eq!(
+            result,
+            if valid {
+                Ok(())
+            } else {
+                Err(InboxCheckError::Size)
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn listing_probe_disconnects_without_following_the_handle() {
+    let (stream, remote) = duplex(1024);
+    let phone = async {
+        let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+        handshake(&mut peer).await;
+        let listing = format!(
+            r#"<MAP-msg-listing><msg handle="{:x}"/></MAP-msg-listing>"#,
+            u64::MAX
+        );
+        let mut response = vec![0x49];
+        response.extend(((listing.len() + 3) as u16).to_be_bytes());
+        response.extend(listing.as_bytes());
+        expect(&mut peer, 0x83, &response).await;
+        expect(&mut peer, 0x81, &[]).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport::navigate_inbox(stream, transport::Probe::Listing),
+        phone
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test]
+async fn overlap_probe_only_lists_then_disconnects() {
+    let (stream, remote) = duplex(1024);
+    let phone = async {
+        let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+        handshake(&mut peer).await;
+        for start in [0, 1, 0] {
+            let mut xml = String::from("<MAP-msg-listing>");
+            for id in start..2 {
+                xml.push_str(&format!(r#"<msg handle="{id:x}"/>"#));
+            }
+            xml.push_str("</MAP-msg-listing>");
+            let mut response = vec![0x49];
+            response.extend(((xml.len() + 3) as u16).to_be_bytes());
+            response.extend(xml.as_bytes());
+            expect(&mut peer, 0x83, &response).await;
+        }
+        expect(&mut peer, 0x81, &[]).await;
+    };
+    let (result, ()) = tokio::join!(
+        transport::navigate_inbox(stream, transport::Probe::Overlap),
+        phone
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[tokio::test]
+async fn session_check_compares_numeric_sets_and_closes_before_reopening() {
+    for (pages, expected) in [
+        (vec![vec![10, 11], vec![11, 10]], Ok(())),
+        (
+            vec![vec![10, 11], vec![11, 12]],
+            Err(InboxCheckError::ChangedSample),
+        ),
+        (
+            vec![vec![10, 11], vec![]],
+            Err(InboxCheckError::ShortSample),
+        ),
+        (vec![vec![10]], Err(InboxCheckError::ShortSample)),
+        (vec![vec![10, 10]], Err(InboxCheckError::Listing)),
+    ] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let desktop = async {
+            let result = transport::compare_sessions(|| {
+                let (stream, remote) = duplex(1024);
+                tx.try_send(remote).unwrap();
+                std::future::ready(Ok(stream))
+            })
+            .await;
+            drop(tx);
+            assert_eq!(result, expected);
+        };
+        let phone = async {
+            for (index, page) in pages.into_iter().enumerate() {
+                let remote = rx.recv().await.unwrap();
+                let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+                handshake(&mut peer).await;
+                let request = peer.read().await.unwrap();
+                assert_eq!(request.code, 0x83);
+                assert!(
+                    request
+                        .payload
+                        .ends_with(&[0x4c, 0, 17, 1, 2, 0, 2, 2, 2, 0, 0, 16, 4, 0, 0, 0, 2])
+                );
+                let mut xml = String::from("<MAP-msg-listing>");
+                for id in page {
+                    let value = if index == 0 {
+                        format!("{id:x}")
+                    } else {
+                        format!("{id:016X}")
+                    };
+                    xml.push_str(&format!(r#"<msg handle="{value}"/>"#));
+                }
+                xml.push_str("</MAP-msg-listing>");
+                let mut response = vec![0x49];
+                response.extend(((xml.len() + 3) as u16).to_be_bytes());
+                response.extend(xml.as_bytes());
+                peer.write(0xa0, &response).await.unwrap();
+                assert_eq!(peer.read().await.unwrap().code, 0x81);
+                assert!(rx.is_empty());
+                peer.write(0xa0, &[]).await.unwrap();
+            }
+            assert!(rx.recv().await.is_none());
+        };
+        tokio::join!(desktop, phone);
+    }
+}
+
+#[tokio::test]
+async fn folder_probe_only_navigates_existing_folders_and_stops_on_refusal() {
+    for refused in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let (stream, remote) = duplex(1024);
+        let phone = async {
+            let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for (index, folder) in [None, Some("outbox"), None, Some("inbox")]
+                .into_iter()
+                .enumerate()
+            {
+                let packet = peer.read().await.unwrap();
+                assert_eq!(packet.code, 0x85);
+                // Both SETPATH flags include "don't create".
+                let expected = match folder {
+                    None => vec![3, 0],
+                    Some(name) => {
+                        let mut bytes = vec![2, 0, 1, 0, (5 + 2 * name.len()) as u8];
+                        bytes.extend(name.encode_utf16().chain([0]).flat_map(u16::to_be_bytes));
+                        bytes
+                    }
+                };
+                assert_eq!(packet.payload, expected);
+                if refused == Some(index) {
+                    peer.write(0xc3, &[]).await.unwrap();
+                    assert!(peer.read().await.is_err());
+                    return;
+                }
+                peer.write(0xa0, &[]).await.unwrap();
+            }
+            expect(&mut peer, 0x81, &[]).await;
+        };
+        let (result, ()) = tokio::join!(
+            transport::navigate_inbox(stream, transport::Probe::FolderRoundTrip),
+            phone
+        );
+        assert_eq!(
+            result,
+            match refused {
+                None => Ok(()),
+                Some(0 | 1) => Err(InboxCheckError::EnterOutbox),
+                Some(_) => Err(InboxCheckError::ReturnInbox),
+            }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn notification_probe_only_registers_and_unregisters_even_on_callback_timeout() {
+    for connected in [true, false] {
+        let (stream, remote) = duplex(1024);
+        let (status, ready) = watch::channel(Status::default());
+        let phone = async {
+            let mut peer = Codec::new(remote, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for enabled in [1, 0] {
+                let packet = peer.read().await.unwrap();
+                assert_eq!(packet.code, 0x82);
+                let mut expected = b"\x42\x00\x25x-bt/MAP-NotificationRegistration\0".to_vec();
+                expected.extend([0x4c, 0, 6, 14, 1, enabled, 0x49, 0, 4, b'0']);
+                assert_eq!(packet.payload, expected);
+                peer.write(0xa0, &[]).await.unwrap();
+                if enabled == 1 && connected {
+                    status.send_modify(|s| s.mns = true);
+                }
+            }
+            expect(&mut peer, 0x81, &[]).await;
+        };
+        let (result, ()) = tokio::join!(transport::notification_round_trip(stream, ready), phone);
+        assert_eq!(
+            result,
+            if connected {
+                Ok(())
+            } else {
+                Err(InboxCheckError::Callback)
+            }
+        );
+    }
+}
+
+#[test]
+fn callback_loss_during_scan_needs_a_fresh_pass() {
+    for disconnected in [true, false] {
+        let (updates, status) = watch::channel(Status {
+            generation: 2,
+            mns: true,
+            ..Status::default()
+        });
+        let lost = AtomicBool::new(false);
+        callback_loss(&updates, 1, &lost, true);
+        assert!(!status.borrow().gap && status.borrow().mns && !lost.load(Ordering::Relaxed));
+        callback_loss(&updates, 2, &lost, disconnected);
+        assert!(status.borrow().gap);
+        assert_eq!(status.borrow().mns, !disconnected);
+        finish_scan(&updates, &lost, true, false);
+        assert!(status.borrow().gap);
+        assert!(lost.swap(false, Ordering::Relaxed));
+        finish_scan(&updates, &lost, false, false);
+        assert!(status.borrow().gap);
+        finish_scan(&updates, &lost, true, false);
+        assert!(!status.borrow().gap);
+    }
+}

@@ -108,6 +108,20 @@ impl Mailbox {
     }
 }
 
+/// Evidence from a bounded, metadata-only pagination check.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Overlap {
+    Verified,
+    ShortPage,
+    MovingWindow,
+    Mismatch,
+}
+
+/// Opaque, unordered pair for comparing the same store across sessions.
+/// Never expose the underlying handles in diagnostics.
+#[derive(PartialEq, Eq)]
+pub struct ListingSample([u64; 2]);
+
 pub struct Client<S> {
     session: Session<S>,
     mailbox: Mailbox,
@@ -153,6 +167,97 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         field(&mut fields, 0x49, b"0")?;
         self.session.put(&fields).await?;
         Ok(())
+    }
+
+    /// Request the current visible listing size only, as in the M0 pagination
+    /// experiment. MaxListCount zero requests no entries. Never fetch a page
+    /// as a fallback if the server omits MessagesListingSize.
+    pub async fn listing_size(&mut self) -> Result<u16, Error> {
+        let fields = request(b"x-bt/MAP-msg-listing\0", "", &[1, 2, 0, 0])?;
+        let object = self.session.get(&fields).await?;
+        if !object.body.is_empty() {
+            return Err(Error::InvalidListing);
+        }
+        let mut size = None;
+        for header in tuxt_obex::headers(&object.metadata) {
+            let header = header?;
+            if header.id != 0x4c {
+                continue;
+            }
+            let mut params = header.value;
+            while !params.is_empty() {
+                let [tag, length, rest @ ..] = params else {
+                    return Err(Error::InvalidListing);
+                };
+                let (value, tail) = rest
+                    .split_at_checked(usize::from(*length))
+                    .ok_or(Error::InvalidListing)?;
+                if *tag == 0x12 {
+                    if size.is_some() {
+                        return Err(Error::InvalidListing);
+                    }
+                    size = Some(u16::from_be_bytes(
+                        value.try_into().map_err(|_| Error::InvalidListing)?,
+                    ));
+                }
+                params = tail;
+            }
+        }
+        size.ok_or(Error::InvalidListing)
+    }
+
+    /// Check the first listing page without exposing any rows to the caller.
+    /// As in M0 pagination, request datetime only in addition to the handle.
+    /// A zero mask can enable every field on some servers.
+    pub async fn check_listing(&mut self) -> Result<(), Error> {
+        self.diagnostic_page(0, 1).await.map(|_| ())
+    }
+
+    async fn diagnostic_page(&mut self, offset: u8, count: u8) -> Result<Vec<u64>, Error> {
+        // MaxListCount, ListStartOffset, ParameterMask=DateTime.
+        let params = [1, 2, 0, count, 2, 2, 0, offset, 16, 4, 0, 0, 0, 2];
+        let fields = request(b"x-bt/MAP-msg-listing\0", "", &params)?;
+        let object = self.session.get(&fields).await?;
+        Ok(listing::parse(&object.body, u16::from(count))?
+            .into_iter()
+            .map(|entry| entry.handle.numeric())
+            .collect())
+    }
+
+    /// Obtain two distinct leading identifiers, if available, using the M0
+    /// metadata mask. Compare samples only for the same phone and store.
+    pub async fn listing_sample(&mut self) -> Result<Option<ListingSample>, Error> {
+        let page = self.diagnostic_page(0, 2).await?;
+        let [a, b] = page.as_slice() else {
+            return Ok(None);
+        };
+        if a == b {
+            return Err(Error::InvalidListing);
+        }
+        let mut ids = [*a, *b];
+        ids.sort_unstable();
+        Ok(Some(ListingSample(ids)))
+    }
+
+    /// Follow the M0 overlap check and verify that the leading page stayed
+    /// stable. Scope comparisons to this session. Never fetch message bodies.
+    pub async fn check_overlap(&mut self) -> Result<Overlap, Error> {
+        let first = self.diagnostic_page(0, 2).await?;
+        let [a, b] = first.as_slice() else {
+            return Ok(Overlap::ShortPage);
+        };
+        if a == b {
+            return Ok(Overlap::Mismatch);
+        }
+        let overlap = self.diagnostic_page(1, 1).await?;
+        if self.diagnostic_page(0, 2).await? != first {
+            return Ok(Overlap::MovingWindow);
+        }
+        Ok(if overlap.as_slice() == [*b] {
+            Overlap::Verified
+        } else {
+            Overlap::Mismatch
+        })
     }
 
     pub async fn list(&mut self, offset: u16, count: u16) -> Result<Vec<listing::Entry>, Error> {

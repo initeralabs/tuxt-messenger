@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Single phone, one MAP actor, independently acknowledged notifications.
+#![forbid(unsafe_code)]
+mod inbox;
+#[cfg(test)]
+mod tests;
+mod transport;
+pub use transport::{
+    InboxCheckError, check_folder_round_trip, check_inbox, check_inbox_listing,
+    check_inbox_overlap, check_inbox_sessions, check_inbox_size, check_notifications,
+};
+
+use bluer::{Address, rfcomm::Stream};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::{MissedTickBehavior, interval, timeout},
+};
+use tuxt_core::{Observation, Scope};
+use tuxt_map::{Attempt, Client, Mailbox, Submission, mns};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error;
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Default, Clone, Copy)]
+pub struct Status {
+    pub paired: bool,
+    pub map: bool,
+    pub mns: bool,
+    pub pbap: bool,
+    pub ancs: bool,
+    pub gap: bool,
+    pub scope: Option<Scope>,
+    generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Accepted,
+    Failed,
+    Unknown,
+}
+
+impl Status {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn current(&self, generation: u64, scope: Scope) -> bool {
+        self.generation == generation && self.scope == Some(scope) && self.map
+    }
+}
+pub enum Event {
+    Observation {
+        generation: u64,
+        observation: Observation,
+    },
+}
+
+pub fn valid_recipient(recipient: &str) -> bool {
+    tuxt_core::individual_address(recipient)
+}
+
+pub fn valid_message(recipient: &str, body: &str) -> bool {
+    valid_recipient(recipient) && !body.trim().is_empty() && Attempt::new(recipient, body).is_ok()
+}
+
+/// Final authorization and storage check, evaluated after MAP navigation.
+/// Must be cancellation-safe and perform no external submission.
+pub type DispatchGuard = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
+
+type Reply<T> = oneshot::Sender<Result<T>>;
+enum Command {
+    Connect(String, Scope, bool, Reply<()>),
+    Sync(Reply<()>),
+    Contacts(Reply<Vec<(String, String)>>),
+    Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
+    Disconnect(Reply<()>),
+}
+
+#[derive(Clone)]
+pub struct Provider {
+    commands: mpsc::Sender<Command>,
+    status: watch::Receiver<Status>,
+}
+
+impl Provider {
+    pub fn start() -> (Self, mpsc::Receiver<Event>) {
+        let (commands, queue) = mpsc::channel(16);
+        let (updates, status) = watch::channel(Status::default());
+        let (events, rx) = mpsc::channel(32);
+        tokio::spawn(run(queue, updates, events));
+        (Self { commands, status }, rx)
+    }
+
+    pub fn status(&self) -> Status {
+        *self.status.borrow()
+    }
+
+    async fn request<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.commands.try_send(command(tx)).map_err(|_| Error)?;
+        rx.await.map_err(|_| Error)?
+    }
+
+    pub async fn connect(&self, locator: String, scope: Scope, pair: bool) -> Result<()> {
+        self.request(|tx| Command::Connect(locator, scope, pair, tx))
+            .await
+    }
+
+    pub async fn sync(&self) -> Result<()> {
+        self.request(Command::Sync).await
+    }
+    pub async fn disconnect(&self) -> Result<()> {
+        self.request(Command::Disconnect).await
+    }
+    pub async fn refresh_contacts(&self) -> Result<Vec<(String, String)>> {
+        self.request(Command::Contacts).await
+    }
+
+    pub async fn submit(
+        &self,
+        scope: Scope,
+        recipient: String,
+        body: String,
+        guard: DispatchGuard,
+    ) -> Outcome {
+        let status = self.status();
+        if !status.map
+            || status.scope != Some(scope)
+            || !valid_recipient(&recipient)
+            || body.trim().is_empty()
+        {
+            return Outcome::Failed;
+        }
+        let Ok(attempt) = Attempt::new(&recipient, &body) else {
+            return Outcome::Failed;
+        };
+        let (tx, rx) = oneshot::channel();
+        if self
+            .commands
+            .try_send(Command::Submit(
+                scope,
+                status.generation,
+                attempt,
+                tx,
+                guard,
+            ))
+            .is_err()
+        {
+            return Outcome::Failed;
+        }
+        rx.await.unwrap_or(Outcome::Unknown)
+    }
+}
+
+struct Link<S = Stream> {
+    phone: Address,
+    scope: Scope,
+    generation: u64,
+    client: Option<Client<S>>,
+    listener: tokio::task::JoinHandle<()>,
+    lost: Arc<AtomicBool>,
+}
+impl<S> Drop for Link<S> {
+    fn drop(&mut self) {
+        self.listener.abort();
+    }
+}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Link<S> {
+    async fn submit(&mut self, mut attempt: Attempt, guard: DispatchGuard) -> Outcome {
+        let Some(client) = self.client.take() else {
+            return Outcome::Failed;
+        };
+        let Ok(Ok(mut outbox)) =
+            timeout(Duration::from_secs(30), client.select(Mailbox::Outbox)).await
+        else {
+            return Outcome::Failed;
+        };
+        // A queued command may have waited through a scan and navigation.
+        // Discard the stream on denial or timeout, before the first PUT.
+        if !matches!(timeout(Duration::from_secs(12), guard).await, Ok(true)) {
+            return Outcome::Failed;
+        }
+        let outcome = match attempt.submit(&mut outbox).await {
+            Ok(Submission::Accepted(_)) => Outcome::Accepted,
+            Ok(Submission::Unknown) => return Outcome::Unknown,
+            Ok(Submission::Rejected(_)) | Err(_) => Outcome::Failed,
+        };
+        // A failed return to Inbox must not erase an acknowledgement.
+        self.client = timeout(Duration::from_secs(30), outbox.select(Mailbox::Inbox))
+            .await
+            .ok()
+            .and_then(std::result::Result::ok);
+        outcome
+    }
+}
+
+// Serialize loss and scan completion through the status lock. A loss during
+// a scan must remain visible until a subsequent full pass succeeds.
+fn callback_loss(
+    updates: &watch::Sender<Status>,
+    generation: u64,
+    lost: &AtomicBool,
+    disconnected: bool,
+) {
+    updates.send_modify(|s| {
+        if s.generation == generation {
+            lost.store(true, Ordering::Relaxed);
+            s.gap = true;
+            if disconnected {
+                s.mns = false;
+            }
+        }
+    });
+}
+
+fn finish_scan(updates: &watch::Sender<Status>, lost: &AtomicBool, full: bool, gap: bool) {
+    updates.send_modify(|s| {
+        s.gap = gap || (!full && s.gap) || lost.load(Ordering::Relaxed);
+    });
+}
+
+enum Work {
+    Command(Option<Command>),
+    Callback(mns::Event),
+    Poll,
+}
+
+async fn run(
+    mut queue: mpsc::Receiver<Command>,
+    updates: watch::Sender<Status>,
+    events: mpsc::Sender<Event>,
+) {
+    let (callbacks, mut incoming) = mpsc::channel::<mns::Event>(32);
+    let mut link: Option<Link> = None;
+    let mut poll = interval(Duration::from_secs(60));
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut generation = 0;
+    let mut pending = None;
+    loop {
+        let mut event = None;
+        let mut reply = None;
+        let work = tokio::select! {
+            command = queue.recv() => Work::Command(command),
+            Some(callback) = incoming.recv() => Work::Callback(callback),
+            _ = poll.tick(), if link.is_some() => Work::Poll,
+        };
+        match work {
+            Work::Command(command) => match command {
+                None => break,
+                Some(Command::Connect(locator, scope, pair, tx)) => {
+                    generation += 1;
+                    link.take();
+                    updates.send_replace(Status {
+                        generation,
+                        gap: true,
+                        ..Status::default()
+                    });
+                    let opening = transport::connect(
+                        locator,
+                        scope,
+                        pair,
+                        generation,
+                        callbacks.clone(),
+                        updates.clone(),
+                        &mut pending,
+                    );
+                    let Ok(Ok(new)) = timeout(Duration::from_secs(90), opening).await else {
+                        offline(&mut link, &updates);
+                        let _ = tx.send(Err(Error));
+                        continue;
+                    };
+                    link = Some(new);
+                    updates.send_modify(|s| {
+                        s.map = true;
+                        s.scope = Some(scope)
+                    });
+                    let _ = tx.send(Ok(()));
+                    poll.reset();
+                }
+                Some(Command::Disconnect(tx)) => {
+                    pending.take();
+                    generation += 1;
+                    link.take();
+                    let previous = *updates.borrow();
+                    updates.send_replace(Status {
+                        generation,
+                        paired: previous.paired,
+                        scope: previous.scope,
+                        gap: previous.gap,
+                        ..Status::default()
+                    });
+                    let _ = tx.send(Ok(()));
+                    continue;
+                }
+                Some(Command::Submit(scope, gen_id, attempt, tx, guard)) => {
+                    let result = match link.as_mut() {
+                        Some(active) if scope == active.scope && gen_id == active.generation => {
+                            active.submit(attempt, guard).await
+                        }
+                        _ => Outcome::Failed,
+                    };
+                    if link.as_ref().is_some_and(|active| active.client.is_none()) {
+                        offline(&mut link, &updates);
+                    }
+                    let _ = tx.send(result);
+                    continue;
+                }
+                Some(Command::Contacts(tx)) => {
+                    let result = match &link {
+                        Some(active) => {
+                            timeout(Duration::from_secs(45), transport::contacts(active.phone))
+                                .await
+                                .unwrap_or(Err(Error))
+                        }
+                        None => Err(Error),
+                    };
+                    updates.send_modify(|s| s.pbap = result.is_ok());
+                    let _ = tx.send(result);
+                    continue;
+                }
+                Some(Command::Sync(tx)) => reply = Some(tx),
+            },
+            Work::Callback(callback) => {
+                if !inbox::current(&callback, generation) || link.is_none() {
+                    continue;
+                }
+                event = Some(callback);
+            }
+            Work::Poll => (),
+        }
+        let result = if let Some(active) = link.as_mut() {
+            if active.lost.swap(false, Ordering::Relaxed) {
+                updates.send_modify(|s| s.gap = true);
+                event = None;
+            }
+            let full = event.is_none();
+            match timeout(Duration::from_secs(45), inbox::sync(active, &events, event)).await {
+                Ok(Ok(gap)) => {
+                    finish_scan(&updates, &active.lost, full, gap);
+                    Ok(())
+                }
+                _ => {
+                    offline(&mut link, &updates);
+                    Err(Error)
+                }
+            }
+        } else {
+            Err(Error)
+        };
+        if let Some(tx) = reply {
+            let _ = tx.send(result);
+        }
+    }
+}
+
+fn offline(link: &mut Option<Link>, updates: &watch::Sender<Status>) {
+    link.take();
+    updates.send_modify(|s| {
+        s.generation = s.generation.wrapping_add(1);
+        s.map = false;
+        s.pbap = false;
+        s.mns = false;
+        s.gap = true;
+    });
+}

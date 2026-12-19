@@ -1,0 +1,17 @@
+[package]
+name = "tuxt-storage"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+tuxt-core = { path = "../core" }
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher"] }
+tempfile = "3"
+tokio = { version = "1", features = ["sync"] }
+zeroize = "1"
+
+[dev-dependencies]
+tuxt-map = { path = "../../protocols/map" }
+tokio = { version = "1", features = ["macros", "rt"] }

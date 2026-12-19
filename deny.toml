@@ -7,3 +7,15 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
 ]
+
+# rusqlite via hashlink/hashbrown. Preserve the notice in source distributions.
+[[licenses.exceptions]]
+name = "foldhash"
+version = "=0.1.5"
+allow = ["Zlib"]
+
+# Secret Service's digest dependencies. Retain notices and disclaimer.
+[[licenses.exceptions]]
+name = "subtle"
+version = "=2.6.1"
+allow = ["BSD-3-Clause"]

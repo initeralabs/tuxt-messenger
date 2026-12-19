@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Tuxt's local, one-request-at-a-time JSON-RPC client and framing.
+#![forbid(unsafe_code)]
+
+use std::{
+    env, io,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rustix::process::geteuid;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::UnixStream,
+    time::timeout,
+};
+
+pub const VERSION: u32 = 1;
+pub const MAX_FRAME: usize = 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(i32)]
+pub enum Error {
+    Io = -32000,
+    Invalid = -32600,
+    TooLarge = -32001,
+    Version = -32002,
+    Forbidden = -32003,
+    Locked = -32004,
+    Unavailable = -32005,
+    Offline = -32006,
+    Conflict = -32007,
+    Expired = -32008,
+    NotFound = -32009,
+    Internal = -32603,
+    Busy = -32010,
+    /// An admitted send may have reached the phone. Do not retry.
+    Uncertain = -32011,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", deny_unknown_fields)]
+pub enum Method {
+    #[serde(rename = "system.hello")]
+    Hello { version: u32 },
+    #[serde(rename = "system.setup")]
+    Setup,
+    #[serde(rename = "system.unlock")]
+    Unlock,
+    #[serde(rename = "system.status")]
+    Status,
+    #[serde(rename = "devices.pair")]
+    Pair { locator: String },
+    #[serde(rename = "devices.connect")]
+    Connect,
+    #[serde(rename = "devices.disconnect")]
+    Disconnect,
+    #[serde(rename = "contacts.list")]
+    Contacts { refresh: bool },
+    #[serde(rename = "conversations.list")]
+    Conversations,
+    #[serde(rename = "messages.list")]
+    Messages { address: Option<String> },
+    #[serde(rename = "messages.search")]
+    Search { query: String },
+    #[serde(rename = "messages.send")]
+    Send {
+        recipient: String,
+        text: String,
+        #[serde(rename = "client_request_id")]
+        request_id: String,
+    },
+    #[serde(rename = "messages.cancel")]
+    Cancel { message_id: String },
+    #[serde(rename = "events.next")]
+    Watch { after: i64 },
+}
+
+pub struct Request {
+    pub id: u64,
+    pub method: Method,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "String")]
+enum Rpc {
+    #[serde(rename = "2.0")]
+    V2,
+}
+
+impl TryFrom<String> for Rpc {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value == "2.0" {
+            Ok(Self::V2)
+        } else {
+            Err("invalid JSON-RPC version")
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    jsonrpc: Rpc,
+    id: u64,
+    #[serde(flatten)]
+    method: Method,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fault {
+    code: i32,
+    message: Error,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Response<T = Value> {
+    Success { jsonrpc: Rpc, id: u64, result: T },
+    Failure { jsonrpc: Rpc, id: u64, error: Fault },
+}
+
+// Deserialize before converting to Value so duplicate fields cannot mask a
+// contradictory outcome. An invalid receipt is indistinguishable from a lost one.
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    message_id: String,
+    status: String,
+    // Require a map, excluding serde's positional struct representation.
+    #[serde(flatten, skip_serializing)]
+    extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+fn valid_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil())
+}
+
+async fn read_receipt(stream: &mut (impl AsyncRead + Unpin)) -> Result<Response, Error> {
+    match read::<Response<Receipt>>(stream).await? {
+        Response::Success {
+            jsonrpc,
+            id,
+            result,
+        } if result.extra.is_empty()
+            && valid_id(&result.message_id)
+            && matches!(
+                result.status.as_str(),
+                "pending" | "submitting" | "accepted" | "unknown" | "cancelled" | "failed"
+            ) =>
+        {
+            Ok(Response::Success {
+                jsonrpc,
+                id,
+                result: serde_json::to_value(result).map_err(|_| Error::Invalid)?,
+            })
+        }
+        Response::Failure { jsonrpc, id, error } => Ok(Response::Failure { jsonrpc, id, error }),
+        _ => Err(Error::Invalid),
+    }
+}
+
+async fn read<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> Result<T, Error> {
+    let len = stream.read_u32().await.map_err(|_| Error::Io)? as usize;
+    if len > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).await.map_err(|_| Error::Io)?;
+    serde_json::from_slice(&body).map_err(|_| Error::Invalid)
+}
+
+struct Bounded(Vec<u8>);
+
+impl io::Write for Bounded {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_FRAME - self.0.len() {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn write(stream: &mut (impl AsyncWrite + Unpin), frame: impl Serialize) -> Result<(), Error> {
+    let mut body = Bounded(Vec::new());
+    serde_json::to_writer(&mut body, &frame).map_err(|_| Error::TooLarge)?;
+    stream
+        .write_u32(body.0.len() as u32)
+        .await
+        .map_err(|_| Error::Io)?;
+    stream.write_all(&body.0).await.map_err(|_| Error::Io)
+}
+
+pub async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Result<Request, Error> {
+    let Frame { id, method, .. } = read(stream).await?;
+    Ok(Request { id, method })
+}
+
+pub async fn write_response(
+    stream: &mut (impl AsyncWrite + Unpin),
+    id: u64,
+    result: Result<Value, Error>,
+) -> Result<(), Error> {
+    let jsonrpc = Rpc::V2;
+    let frame = match result {
+        Ok(result) => Response::Success {
+            jsonrpc,
+            id,
+            result,
+        },
+        Err(message) => Response::Failure {
+            jsonrpc,
+            id,
+            error: Fault {
+                code: message as i32,
+                message,
+            },
+        },
+    };
+    write(stream, frame).await
+}
+
+fn check(path: &Path, socket: bool) -> Result<(), Error> {
+    let meta = path.symlink_metadata().map_err(|_| Error::Unavailable)?;
+    let valid = if socket {
+        meta.file_type().is_socket() && meta.mode() & 0o7777 == 0o600
+    } else {
+        meta.is_dir() && meta.mode() & 0o7777 == 0o700
+    };
+    if !valid || meta.uid() != geteuid().as_raw() {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+pub fn default_socket() -> Result<PathBuf, Error> {
+    let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or(Error::Unavailable)?);
+    if !runtime.is_absolute() {
+        return Err(Error::Forbidden);
+    }
+    check(&runtime, false)?;
+    let dir = runtime.join("tuxt");
+    check(&dir, false)?;
+    let socket = dir.join("tuxt.sock");
+    check(&socket, true)?;
+    Ok(socket)
+}
+
+pub struct Client<S = UnixStream> {
+    stream: Option<S>,
+    next: u64,
+}
+
+impl Client {
+    pub async fn connect(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let stream = timeout(TIMEOUT, UnixStream::connect(path))
+            .await
+            .map_err(|_| Error::Io)?
+            .map_err(|_| Error::Unavailable)?;
+        Self::from_stream(stream).await
+    }
+
+    pub async fn from_stream(stream: UnixStream) -> Result<Self, Error> {
+        if stream.peer_cred().map_err(|_| Error::Forbidden)?.uid() != geteuid().as_raw() {
+            return Err(Error::Forbidden);
+        }
+        Self::negotiate(stream).await
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    async fn negotiate(stream: S) -> Result<Self, Error> {
+        let mut client = Self {
+            stream: Some(stream),
+            next: 1,
+        };
+        let hello = client.call(Method::Hello { version: VERSION }).await?;
+        if hello["version"] != VERSION {
+            return Err(Error::Version);
+        }
+        Ok(client)
+    }
+
+    /// Interruption, timeouts and malformed responses discard the connection.
+    /// Delivery is uncertain after losing a response. Never resend automatically.
+    pub async fn call(&mut self, method: Method) -> Result<Value, Error> {
+        let mut stream = self.stream.take().ok_or(Error::Io)?;
+        let id = self.next;
+        self.next = id.checked_add(1).ok_or(Error::Expired)?;
+        let sending = matches!(method, Method::Send { .. });
+        let cursor = match method {
+            Method::Watch { after } => Some(after),
+            _ => None,
+        };
+        let interrupted = |error| if sending { Error::Uncertain } else { error };
+        let response: Response = timeout(TIMEOUT, async {
+            write(
+                &mut stream,
+                Frame {
+                    jsonrpc: Rpc::V2,
+                    id,
+                    method,
+                },
+            )
+            .await?;
+            if sending {
+                read_receipt(&mut stream).await
+            } else {
+                read(&mut stream).await
+            }
+        })
+        .await
+        .map_err(|_| interrupted(Error::Io))?
+        .map_err(interrupted)?;
+        let result = match response {
+            Response::Success {
+                id: got, result, ..
+            } if got == id => Ok(result),
+            Response::Failure { id: got, error, .. }
+                if got == id && error.code == error.message as i32 =>
+            {
+                Err(error.message)
+            }
+            _ => return Err(interrupted(Error::Invalid)),
+        };
+        if let (Some(after), Ok(event)) = (cursor, &result)
+            && !event.is_null()
+        {
+            let sequence = event["sequence"].as_i64().ok_or(Error::Invalid)?;
+            if !event["message_id"].as_str().is_some_and(valid_id) {
+                return Err(Error::Invalid);
+            }
+            if after.checked_add(1) != Some(sequence) {
+                return Err(Error::Expired);
+            }
+        }
+        self.stream = Some(stream);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn malformed_and_oversized_frames_are_rejected() {
+        assert!(matches!(
+            read_request(&mut &u32::MAX.to_be_bytes()[..]).await,
+            Err(Error::TooLarge)
+        ));
+        assert!(matches!(
+            read_request(&mut &[0, 0, 0, 3, 1][..]).await,
+            Err(Error::Io)
+        ));
+        for data in [
+            r#"{}"#,
+            r#"{"jsonrpc":{"2.0":null},"id":2,"method":"system.status"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"messages.send","params":{"client_request_id":"","recipient":"","recipient":"","text":""}}"#,
+            r#"{"jsonrpc":"1.0","id":2,"method":"system.status"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"other"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"id":3,"method":"system.status"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"system.status","extra":true}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"system.hello","params":{"version":1,"extra":true}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"messages.send","params":{"recipient":null}}"#,
+        ] {
+            let frame = [
+                (data.len() as u32).to_be_bytes().as_slice(),
+                data.as_bytes(),
+            ]
+            .concat();
+            assert!(matches!(
+                read_request(&mut &frame[..]).await,
+                Err(Error::Invalid)
+            ));
+        }
+        let mut out = Vec::new();
+        let large = Value::String("x".repeat(MAX_FRAME));
+        assert_eq!(
+            write_response(&mut out, 1, Ok(large)).await,
+            Err(Error::TooLarge)
+        );
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn negotiate_then_handle_null_and_typed_faults() {
+        let (local, mut stream) = tokio::io::duplex(512);
+        let server = tokio::spawn(async move {
+            let hello = read_request(&mut stream).await.unwrap();
+            assert!(matches!(hello.method, Method::Hello { version: VERSION }));
+            write_response(&mut stream, hello.id, Ok(json!({"version":VERSION})))
+                .await
+                .unwrap();
+            for result in [Err(Error::Locked), Ok(Value::Null)] {
+                let r = read_request(&mut stream).await.unwrap();
+                assert!(matches!(r.method, Method::Watch { after: 0 }));
+                write_response(&mut stream, r.id, result).await.unwrap();
+            }
+            let request = read_request(&mut stream).await.unwrap();
+            assert!(matches!(request.method, Method::Status));
+            write_response(&mut stream, request.id + 1, Ok(Value::Null))
+                .await
+                .unwrap();
+        });
+        let mut client = Client::negotiate(local).await.unwrap();
+        assert_eq!(
+            client.call(Method::Watch { after: 0 }).await,
+            Err(Error::Locked)
+        );
+        assert!(
+            client
+                .call(Method::Watch { after: 0 })
+                .await
+                .unwrap()
+                .is_null()
+        );
+        assert_eq!(client.call(Method::Status).await, Err(Error::Invalid));
+        assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_version_downgrade() {
+        let (local, mut stream) = tokio::io::duplex(512);
+        let server = tokio::spawn(async move {
+            let hello = read_request(&mut stream).await.unwrap();
+            write_response(&mut stream, hello.id, Ok(json!({"version":VERSION+1})))
+                .await
+                .unwrap();
+        });
+        assert!(matches!(
+            Client::negotiate(local).await,
+            Err(Error::Version)
+        ));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lost_reply_discards_stream_without_replaying_send() {
+        let (local, mut stream) = tokio::io::duplex(512);
+        let server = tokio::spawn(async move {
+            let hello = read_request(&mut stream).await.unwrap();
+            write_response(&mut stream, hello.id, Ok(json!({"version":VERSION})))
+                .await
+                .unwrap();
+            let request = read_request(&mut stream).await.unwrap();
+            let Method::Send {
+                request_id,
+                recipient,
+                text,
+            } = request.method
+            else {
+                panic!("unexpected method")
+            };
+            assert!(request_id == recipient && text == request_id);
+            stream.shutdown().await.unwrap();
+            assert!(matches!(read_request(&mut stream).await, Err(Error::Io)));
+        });
+        let mut client = Client::negotiate(local).await.unwrap();
+        let marker = format!("{:?}", std::time::Instant::now());
+        let request = Method::Send {
+            request_id: marker.clone(),
+            recipient: marker.clone(),
+            text: marker,
+        };
+        assert_eq!(client.call(request).await, Err(Error::Uncertain));
+        assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_and_conflicting_replies_leave_send_uncertain() {
+        for stall in [false, true] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            if !stall {
+                let both = json!({"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32004,"message":"locked"}});
+                write(&mut server, both).await.unwrap();
+            }
+            let marker = format!("{:?}", std::time::Instant::now());
+            let send = Method::Send {
+                request_id: marker.clone(),
+                recipient: marker.clone(),
+                text: marker,
+            };
+            assert_eq!(client.call(send).await, Err(Error::Uncertain));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
+    async fn send_receipts_preserve_all_durable_states() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for status in [
+            "pending",
+            "submitting",
+            "accepted",
+            "unknown",
+            "cancelled",
+            "failed",
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let receipt = json!({"message_id":id,"status":status});
+            write_response(&mut server, 1, Ok(receipt.clone()))
+                .await
+                .unwrap();
+            let send = Method::Send {
+                request_id: id.clone(),
+                recipient: id.clone(),
+                text: id.clone(),
+            };
+            assert_eq!(client.call(send).await, Ok(receipt));
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_receipts_are_uncertain_and_discard_the_stream() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for body in [
+            "null".to_string(),
+            format!(r#"["{id}","accepted"]"#),
+            format!(r#"{{"message_id":"{id}","status":"accepted","extra":true}}"#),
+            format!(r#"{{"message_id":"{id}","status":"delivered"}}"#),
+            format!(r#"{{"message_id":"{id}","status":"failed","status":"accepted"}}"#),
+            r#"{"message_id":"invalid","status":"accepted"}"#.to_string(),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let reply = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{body}}}"#);
+            server.write_u32(reply.len() as u32).await.unwrap();
+            server.write_all(reply.as_bytes()).await.unwrap();
+            let send = Method::Send {
+                request_id: id.clone(),
+                recipient: id.clone(),
+                text: id.clone(),
+            };
+            assert_eq!(client.call(send).await, Err(Error::Uncertain));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_never_advances_across_a_gap_or_malformed_event() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for (event, error) in [
+            (json!({"sequence":3,"message_id":id}), Error::Expired),
+            (json!({"sequence":2}), Error::Invalid),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            write_response(&mut server, 1, Ok(event)).await.unwrap();
+            assert_eq!(client.call(Method::Watch { after: 1 }).await, Err(error));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+}

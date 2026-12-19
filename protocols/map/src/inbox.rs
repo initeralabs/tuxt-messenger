@@ -74,6 +74,12 @@ impl Batch {
         self.overflow
     }
 
+    /// Consume the batch for callers that handle individual retrieval failures.
+    /// Handles retain their original wire spelling and scheduling order.
+    pub fn into_pending(self) -> impl Iterator<Item = Handle> {
+        self.pending.into_iter()
+    }
+
     /// Retain the queued handle on failure. Discard the batch on link loss.
     pub async fn retrieve_next<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
