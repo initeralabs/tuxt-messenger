@@ -781,6 +781,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxt-map"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "tokio",
+ "tuxt-obex",
+]
+
+[[package]]
 name = "tuxt-obex"
 version = "0.1.0"
 dependencies = [
