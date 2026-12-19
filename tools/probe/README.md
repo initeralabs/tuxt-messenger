@@ -57,3 +57,17 @@ Enter the address at the prompt and type SEND only after verifying it. The exper
 The optional `--watch` flag on either send path starts an MNS subscription before the single submission. Leave it running while the recipient checks the destination and replies TUXT-51. Stop with Ctrl+C, then use `match` with the reply marker and observed NewMessage handles. Reconnect the Bluetooth link, verify a fresh MAP session and repeat with TUXT-53 outbound and TUXT-54 inbound. Each send requires its own consent.
 
 For a self-addressed conversation check the original marker against incoming events. Record this as loopback only. A SendingSuccess event or local echo cannot establish independent recipient delivery or service routing. On ambiguous results check the actual conversation before any further test.
+
+## Private PBAP refresh test
+
+On the iPhone, enable **Sync Contacts** for the paired computer and share the list containing the synthetic test entry. Use the shell array from Setup above. No messaging listener or outgoing text is needed.
+
+- `"${probe[@]}" contacts` requests only the phonebook size and withholds the count. A response alone does not establish access to any entries.
+- `"${probe[@]}" contacts --sync` reads the shared phonebook in memory. Each call opens a fresh PBAP session. It requests vCard 3.0 name and telephone fields in pages of up to 64, rechecks the size, and reports fixed results only. The phone controls which records and fields it returns. No contact records or counts are printed or saved. Avoid Bluetooth packet captures during private tests.
+
+1. Create a temporary contact with first name **Tuxt**, last name **Probe**, and mobile **+1 202 555 0147**. Run the sync command and check for an original-number match.
+2. Replace the number with **+1 202 555 0148** on the same contact. Save and repeat. The updated number should match without the original.
+3. Delete only the temporary contact and repeat. Expect an absent result while other shared name/number pairs remain readable. An empty or unavailable phonebook is inconclusive. Never clear a contact cache on that evidence alone.
+4. Restore the previous sharing setting if desired. If a change is missing, allow iOS to refresh, verify the shared lists, then retry.
+
+This tests on-demand snapshots, not automatic notifications or persistent storage. The parser handles simple vCard fields, folded lines and grouped TEL properties for this fixture. It is not a general address-book importer. A stable count cannot rule out concurrent edits.

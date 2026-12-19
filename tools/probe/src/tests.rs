@@ -7,12 +7,12 @@ use tokio::io::duplex;
 #[test]
 fn address_and_marker_are_single_destination() {
     for phone in [
-        "+12345678901\r\nTEL:+12345678902",
+        "+12025550101\r\nTEL:+12025550102",
         "+01234567890",
         "555",
         "a",
         "",
-        "+12345678901,+12345678902",
+        "+12025550101,+12025550102",
     ] {
         assert!(encode(phone, "TUXT-1").is_err());
     }

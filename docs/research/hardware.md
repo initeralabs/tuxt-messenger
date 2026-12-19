@@ -40,6 +40,14 @@ Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence r
 - Simulate a lost acknowledgement, crash after submission and duplicate event before repeating on controlled hardware. Verify no automatic resend and exactly one local record when identifiers agree.
 - Queue a message for phone A, switch to B and restore connectivity. B must never transmit A's queued item. Confirm cancellation survives restart.
 
+## Contact synchronization
+
+| PBAP test | Result |
+| --- | --- |
+| Size, read and parse shared names and phone numbers | [Pass](m0.md) |
+| Detect synthetic entry creation, edit and removal on refresh | [Pass](m0.md) |
+| Automatic updates and persistent cache | Untested |
+
 ## Group research gate
 
 Keep experiments separate from production send controls. Use consenting test participants and inspect every receiving device. Compare incoming named, unnamed, muted, renamed and same-name groups. Vary participants, locale and notification timing. Include identical text in a direct conversation and a group.

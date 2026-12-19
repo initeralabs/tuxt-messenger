@@ -2,6 +2,7 @@
 
 mod mns;
 mod obex;
+mod pbap;
 use anyhow::{Context, Result, bail, ensure};
 use bluer::{
     Address,
@@ -48,8 +49,12 @@ enum Action {
         #[arg(required = true)]
         handles: Vec<String>,
     },
-    /// Request only PBAP phonebook size
-    Contacts,
+    /// Check PBAP access (size only unless --sync is specified)
+    Contacts {
+        /// Scan shared name and phone fields in memory. Report only test contact status.
+        #[arg(long)]
+        sync: bool,
+    },
     /// Submit a single synthetic marker to one test recipient after interactive confirmation
     Send {
         marker: String,
@@ -362,7 +367,7 @@ async fn run(
         };
         tokio::select! { r=&mut listener=>return r,r=watch=>return r}
     }
-    let mut s = connect(addr, matches!(action, Action::Contacts), manual).await?;
+    let mut s = connect(addr, matches!(action, Action::Contacts { .. }), manual).await?;
     match action {
         Action::Folders => {
             s.enter("telecom/msg").await?;
@@ -426,21 +431,7 @@ async fn run(
             s.enter("telecom/msg/inbox").await?;
             check(&mut s, &handle, &marker).await?;
         }
-        Action::Contacts => {
-            let (_, mut p) = s
-                .get("x-bt/phonebook", Some("telecom/pb.vcf"), &[4, 2, 0, 0])
-                .await?;
-            while p.len() >= 2 {
-                let len = usize::from(p[1]);
-                ensure!(p.len() >= len + 2, "invalid PBAP parameters");
-                if p[0] == 8 && len == 2 {
-                    println!("Phonebook size returned (count withheld)");
-                    break;
-                }
-                p.drain(..len + 2);
-            }
-            ensure!(p.starts_with(&[8, 2]), "phonebook size absent")
-        }
+        Action::Contacts { sync } => pbap::probe(&mut s, sync).await?,
         Action::Send { .. } => {
             submit(&mut s, &send.context("no confirmation")?).await?;
         }
@@ -461,6 +452,7 @@ async fn main() -> Result<()> {
     };
     let limit = match args.action {
         Action::Advertise => 305,
+        Action::Contacts { sync: true } => 150,
         Action::Watch | Action::Send { watch: true, .. } => 220,
         _ => 35,
     };
