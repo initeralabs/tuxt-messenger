@@ -151,7 +151,12 @@ async fn scan_to_scoped_observation_preserves_disagreement() {
         let page = format!(
             "<MAP-msg-listing><msg handle='{id:02X}' sender_addressing='{first}'/></MAP-msg-listing>"
         );
-        for xml in [&page, "<MAP-msg-listing/>", &page, &page] {
+        // Only the first scan page carries recipient evidence.
+        let initial = page.replace(
+            "/>",
+            &format!(" recipient_addressing='{first}&#59;{second}'/>"),
+        );
+        for xml in [&initial, "<MAP-msg-listing/>", &page, &page] {
             get(&mut peer, xml).await;
         }
         let message = format!(
@@ -165,11 +170,14 @@ async fn scan_to_scoped_observation_preserves_disagreement() {
         let (tx, mut rx) = mpsc::channel(1);
         assert!(!inbox::sync(&mut link, &tx, None).await.unwrap());
         let Event::Observation {
+            live,
             generation,
             observation,
         } = rx.try_recv().unwrap();
+        assert!(!live);
         assert!(generation == 1 && observation.scope == link.scope);
         assert!(observation.external_id == id.to_be_bytes());
+        assert!(observation.evidence.suspected_group);
         assert!(observation.evidence.sender.as_ref() == Some(&second));
         assert!(observation.evidence.alternate_sender.as_ref() == Some(&first));
         assert!(
@@ -190,6 +198,43 @@ fn bounded_contact_expansion() {
         }],
     };
     assert!(transport::expand(snapshot).is_err());
+}
+
+#[tokio::test]
+async fn supplemental_listing_falls_back_only_on_unsupported_requests() {
+    for code in [0xc0, 0xd1, 0xc1, 0xc3] {
+        let (io, peer) = duplex(128);
+        let server = async {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for _ in 0..2 {
+                get(&mut peer, "<MAP-msg-listing/>").await;
+            }
+            let request = peer.read().await.unwrap();
+            assert!(request.payload.ends_with(&[16, 4, 0, 0, 0, 0x28]));
+            peer.write(code, &[]).await.unwrap();
+            if matches!(code, 0xc0 | 0xd1) {
+                let request = peer.read().await.unwrap();
+                assert!(request.payload.ends_with(&[16, 4, 0, 0, 0, 0x1f]));
+                let body = b"<MAP-msg-listing/>";
+                let mut end = vec![0x49, 0, (body.len() + 3) as u8];
+                end.extend(body);
+                peer.write(0xa0, &end).await.unwrap();
+            }
+        };
+        let desktop = async {
+            let mut link = link(io).await;
+            let (tx, _rx) = mpsc::channel(1);
+            let result = inbox::sync(&mut link, &tx, None).await;
+            match code {
+                0xc0 | 0xd1 => assert!(matches!(result, Ok(false))),
+                _ => assert!(
+                    matches!(result, Err(tuxt_map::Error::Obex(tuxt_obex::Error::Refused(c))) if c==code)
+                ),
+            }
+        };
+        tokio::join!(server, desktop);
+    }
 }
 
 #[tokio::test]
@@ -545,4 +590,88 @@ fn callback_loss_during_scan_needs_a_fresh_pass() {
         finish_scan(&updates, &lost, true, false);
         assert!(!status.borrow().gap);
     }
+}
+
+#[test]
+fn resume_invalidates_profiles_and_generation_guard_before_the_next_poll() {
+    let route = scope();
+    let status = Status {
+        scope: Some(route),
+        map: true,
+        pbap: true,
+        mns: true,
+        generation: 5,
+        suspend_time: Duration::from_secs(100),
+        ..Default::default()
+    };
+    assert!(
+        status
+            .after_sleep(Duration::from_millis(100001))
+            .current(5, route)
+    );
+    // A listener can already be ready while MAP registration is pending.
+    let opening = Status {
+        map: false,
+        ..status
+    };
+    assert!(!opening.slept_since_open(Duration::from_millis(100001)));
+    assert!(opening.slept_since_open(Duration::from_millis(100200)));
+    assert!(!opening.after_sleep(Duration::from_millis(100200)).mns);
+    let resumed = status.after_sleep(Duration::from_millis(100200));
+    assert!(!resumed.current(5, route));
+    assert!(resumed.gap && !resumed.mns && !resumed.pbap && !resumed.map);
+}
+
+#[tokio::test]
+async fn failed_map_keeps_advertisement_only_until_retry() {
+    let mut pending = None;
+    let (first, mut closed) = oneshot::channel::<()>();
+    transport::renew_profile(&mut pending, async { Ok(((), first)) })
+        .await
+        .unwrap();
+    // A failed MAP handshake leaves the profile in the actor.
+    assert!(matches!(
+        closed.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    // Even if BlueZ is unavailable on retry, the old handle must be gone.
+    assert!(
+        transport::renew_profile(&mut pending, async {
+            assert!(matches!(
+                closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+            Err::<((), _), _>(Error)
+        })
+        .await
+        .is_err()
+    );
+    assert!(pending.is_none());
+    let (next, received) = oneshot::channel::<()>();
+    transport::renew_profile(&mut pending, async { Ok(((), next)) })
+        .await
+        .unwrap();
+    pending.take().unwrap().send(()).unwrap();
+    received.await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_preserves_scoped_access_denial_for_recovery() {
+    let saved = scope();
+    let (commands, queue) = mpsc::channel(1);
+    let (updates, status) = watch::channel(Status {
+        scope: Some(saved),
+        permission_required: true,
+        gap: true,
+        ..Default::default()
+    });
+    let (events, _rx) = mpsc::channel(1);
+    let actor = tokio::spawn(run(queue, updates, events));
+    let provider = Provider { commands, status };
+    provider.disconnect().await.unwrap();
+    let state = provider.status();
+    assert!(state.permission_required && state.gap && !state.map);
+    assert!(state.scope == Some(saved));
+    drop(provider);
+    actor.await.unwrap();
 }

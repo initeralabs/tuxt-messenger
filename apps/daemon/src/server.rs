@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod integration;
 use crate::service::Service;
 use std::{
     fs, io,
@@ -18,6 +19,7 @@ use tokio::{
 };
 use tuxt_client::{Error, Method, VERSION, read_request, write_response};
 
+const STATUS: u8 = 16;
 const READ: u8 = 1;
 const SEND: u8 = 2;
 const ADMIN: u8 = 4;
@@ -25,6 +27,7 @@ const WATCH: u8 = 8;
 
 pub struct Policy {
     cli: PathBuf,
+    integration: Option<integration::Grant>,
     grants: AtomicU8,
 }
 
@@ -32,8 +35,14 @@ impl Policy {
     pub fn local(cli: PathBuf) -> Self {
         Self {
             cli,
-            grants: AtomicU8::new(READ | SEND | ADMIN | WATCH),
+            integration: None,
+            grants: AtomicU8::new(STATUS | READ | SEND | ADMIN | WATCH),
         }
+    }
+
+    pub fn with_integration(mut self, path: PathBuf) -> Self {
+        self.integration = integration::Grant::load(path);
+        self
     }
 
     #[cfg(test)]
@@ -42,6 +51,10 @@ impl Policy {
     }
 
     // A durable intent outlives its originating socket, but not a revoked grant.
+    pub fn can_admin(&self) -> bool {
+        self.grants.load(Ordering::Acquire) & ADMIN != 0
+    }
+
     pub fn can_send(&self) -> bool {
         self.grants.load(Ordering::Acquire) & SEND != 0
     }
@@ -60,6 +73,13 @@ impl Policy {
         let Ok(peer) = fs::metadata(format!("/proc/{pid}/exe")) else {
             return false;
         };
+        if self
+            .integration
+            .as_ref()
+            .is_some_and(|grant| grant.permits(&peer, right))
+        {
+            return true;
+        }
         let Ok(cli) = self.cli.symlink_metadata() else {
             return false;
         };
@@ -73,20 +93,28 @@ impl Policy {
 
 fn required(method: &Method) -> u8 {
     match method {
-        Method::Hello { .. }
-        | Method::Status
-        | Method::Messages { .. }
+        Method::Hello { .. } | Method::Status => STATUS,
+        Method::Outbox { .. } | Method::Receipt { .. } | Method::Draft { .. } | Method::Devices => {
+            ADMIN | READ
+        }
+        Method::Messages { .. }
         | Method::Conversations
         | Method::Search { .. }
         | Method::Contacts { refresh: false } => READ,
         Method::Contacts { refresh: true } => ADMIN | READ,
         Method::Setup
+        | Method::SaveDevice { .. }
+        | Method::SelectDevice { .. }
         | Method::Unlock
         | Method::Pair { .. }
         | Method::Connect
         | Method::Disconnect => ADMIN,
-        Method::Send { .. } | Method::Cancel { .. } => SEND,
-        Method::Watch { .. } => READ | WATCH,
+        Method::UpdateDraft { .. } => READ | SEND,
+        Method::Queue { .. }
+        | Method::SendScoped { .. }
+        | Method::Send { .. }
+        | Method::Cancel { .. } => SEND,
+        Method::WatchScoped { .. } | Method::Watch { .. } => READ | WATCH,
     }
 }
 
@@ -96,7 +124,7 @@ async fn connection(
     policy: Arc<Policy>,
     mut stop: tokio::sync::watch::Receiver<()>,
 ) {
-    let mut negotiated = false;
+    let mut session = crate::service::Session::default();
     loop {
         let request = tokio::select! {
             biased;
@@ -107,21 +135,32 @@ async fn connection(
             }
         };
         let right = required(&request.method);
-        let mut result = if !policy.permits(&stream, right) {
+        let admitted = policy.permits(&stream, right);
+        let submission = matches!(
+            request.method,
+            Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
+        );
+        let mut result = if !admitted {
             Err(Error::Forbidden)
         } else {
             match request.method {
-                Method::Hello { version: VERSION } if !negotiated => {
-                    negotiated = true;
-                    Ok(serde_json::json!({"version":VERSION}))
+                Method::Hello { version }
+                    if session.version == 0 && matches!(version, 1 | VERSION) =>
+                {
+                    service.hello(&mut session, version).await
                 }
                 Method::Hello { .. } => Err(Error::Version),
-                _ if !negotiated => Err(Error::Version),
-                method => service.handle(method, &policy).await,
+                _ if session.version == 0 => Err(Error::Version),
+                method => service.handle(method, &policy, &mut session).await,
             }
         };
         // A watch can block between admission and reply.
         if !policy.permits(&stream, right) {
+            // An admitted submission may already be durable or written to the
+            // phone. Withhold the receipt and let the SDK report uncertainty.
+            if admitted && submission {
+                break;
+            }
             result = Err(Error::Forbidden);
         }
         let close = matches!(result, Err(Error::Forbidden | Error::Version));
@@ -154,7 +193,7 @@ pub async fn serve(
             Some(_) = handlers.join_next(), if !handlers.is_empty()=>(),
             incoming=listener.accept(), if handlers.len()<32 => {
                 match incoming {
-                    Ok((stream,_)) if policy.permits(&stream,READ) => {
+                    Ok((stream,_)) if policy.permits(&stream,STATUS) => {
                         handlers.spawn(connection(stream,service.clone(),policy.clone(),signal.clone()));
                     }
                     Ok(_)=>(),

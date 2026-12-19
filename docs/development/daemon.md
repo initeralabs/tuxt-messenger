@@ -1,5 +1,10 @@
 # M2 · Daemon and review evidence
 
+This is the historical single-phone contract. For the current branch use the
+[M3 checkpoints](m3-checkpoints.md) and [Arch preview](arch.md).
+After a successful explicit connection, startup can now reconnect and
+submit previously consented queued work. Pause before maintenance.
+
 [CLI and SDK](cli.md) · [Encrypted history](storage.md) · [Bluetooth provider](bluetooth.md) · [M2 plan](m2.md)
 
 ## Running the local service

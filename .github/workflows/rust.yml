@@ -18,6 +18,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libdbus-1-dev build-essential libssl-dev dbus-daemon dbus-bin gnome-keyring
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Cache locked Linux sources for offline packaging checks
+        run: cargo +stable fetch --locked --target x86_64-unknown-linux-gnu
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test -p tuxt-obex --locked
       - run: cargo +stable test -p tuxt-map --locked
@@ -27,6 +29,14 @@ jobs:
         run: cargo +stable test -p tuxt-storage --locked -- --test-threads=1
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable build --locked -p tuxtd -p tuxt-cli
+      - name: Check attribution inventory
+        run: python3 -I -B tests/attribution.py --test
+      - name: Isolated split package and setup checks
+        run: python3 -I -B tests/packaging.py
+      - name: Simulated toolkit fixture
+        run: |
+          rustc +stable --edition 2021 --test tests/toolkit/sdk.rs -o "$RUNNER_TEMP/tuxt-fixture"
+          "$RUNNER_TEMP/tuxt-fixture"
       - name: Synthetic private send checks
         run: python3 -I -B tests/m2_send_check.py
       - name: Isolated Secret Service and CLI smoke test

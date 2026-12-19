@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+
+async fn another(base: &Path) -> Client {
+    Client::connect(base.join("tuxt/tuxt.sock")).await.unwrap()
+}
+
+fn choose(id: &str, revision: i64) -> Method {
+    Method::SelectDevice {
+        device_id: id.into(),
+        revision,
+    }
+}
+
+async fn save(client: &mut Client) -> String {
+    let locator = Uuid::now_v7().as_bytes()[10..]
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let response = client
+        .call(Method::SaveDevice {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        client
+            .call(Method::SaveDevice {
+                locator: locator.to_ascii_lowercase()
+            })
+            .await
+            .unwrap()
+            == response
+    );
+    response["device_id"].as_str().unwrap().to_owned()
+}
+
+fn queued(id: &str, revision: i64, consent: bool) -> Method {
+    Method::Queue {
+        request_id: id.into(),
+        recipient: format!("{id}@example.invalid"),
+        text: id.into(),
+        revision,
+        consent,
+    }
+}
+
+#[tokio::test]
+async fn switching_expires_equal_cursors_and_pins_across_return() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let a = client.call(Method::Devices).await.unwrap();
+    let first = a["devices"][0]["device_id"].as_str().unwrap();
+    let b = save(&mut client).await;
+    let mut observer = another(base.path()).await;
+    let mut stale = another(base.path()).await;
+    let watching = tokio::spawn(async move {
+        observer
+            .call(Method::WatchScoped {
+                after: 0,
+                revision: 1,
+            })
+            .await
+    });
+    tokio::task::yield_now().await;
+    let choice = client.call(choose(&b, 1)).await.unwrap();
+    assert!(choice["revision"] == 2 && !fake.status().map);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), watching)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(Error::Expired)
+    ));
+    assert!(matches!(
+        client.call(Method::Messages { address: None }).await,
+        Err(Error::Expired)
+    ));
+    let mut selected = another(base.path()).await;
+    let snapshot = selected.call(Method::Conversations).await.unwrap();
+    assert!(snapshot["revision"] == 2 && snapshot["sequence"] == 0);
+    assert!(matches!(
+        selected
+            .call(Method::WatchScoped {
+                after: 0,
+                revision: 1
+            })
+            .await,
+        Err(Error::Expired)
+    ));
+    assert!(matches!(
+        selected.call(send(&token(), &token())).await,
+        Err(Error::Expired)
+    ));
+    fake.refuse_connection.store(true, Ordering::Release);
+    assert!(matches!(
+        selected.call(Method::Connect).await,
+        Err(Error::Offline)
+    ));
+    assert!(selected.call(Method::Status).await.unwrap()["paused"] == true);
+    fake.refuse_connection.store(false, Ordering::Release);
+    selected.call(Method::Connect).await.unwrap();
+    assert!(fake.status().scope.unwrap().device.to_string() == b);
+    assert!(matches!(
+        stale.call(Method::Unlock).await,
+        Err(Error::Expired)
+    ));
+    assert!(fake.status().map);
+    selected.call(choose(first, 2)).await.unwrap();
+    assert!(matches!(
+        stale.call(Method::Disconnect).await,
+        Err(Error::Expired)
+    ));
+    assert!(matches!(
+        stale.call(Method::Status).await,
+        Err(Error::Expired)
+    ));
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn selection_drains_a_claim_and_serializes_competing_clients() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let b = save(&mut client).await;
+    let c = save(&mut client).await;
+    let mut left = another(base.path()).await;
+    let mut right = another(base.path()).await;
+    fake.pause.store(true, Ordering::Release);
+    let sending = tokio::spawn(async move {
+        let id = token();
+        client
+            .call(Method::SendScoped {
+                recipient: format!("{id}@example.invalid"),
+                text: token(),
+                request_id: id,
+                revision: 1,
+            })
+            .await
+    });
+    timeout(Duration::from_secs(3), fake.written.notified())
+        .await
+        .unwrap();
+    let one = tokio::spawn(async move { left.call(choose(&b, 1)).await });
+    let two = tokio::spawn(async move { right.call(choose(&c, 1)).await });
+    tokio::task::yield_now().await;
+    assert!(fake.status().map && !one.is_finished() && !two.is_finished());
+    fake.resume.notify_one();
+    assert!(sending.await.unwrap().unwrap()["status"] == "accepted");
+    assert!(matches!(
+        (one.await.unwrap(), two.await.unwrap()),
+        (Ok(_), Err(Error::Expired)) | (Err(Error::Expired), Ok(_))
+    ));
+    assert!(!fake.status().map);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn receipt_lookup_never_admits_or_retries_an_intent() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let id = token();
+    let lookup = || Method::Receipt {
+        revision: 1,
+        request_id: id.clone(),
+    };
+    assert!(matches!(client.call(lookup()).await, Err(Error::NotFound)));
+    assert!(client.call(Method::Status).await.unwrap()["sequence"] == 0);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    fake.uncertain.store(true, Ordering::Release);
+    let saved = client.call(send(&id, &token())).await.unwrap();
+    let sequence = client.call(Method::Status).await.unwrap()["sequence"].clone();
+    server.stop().await;
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    for _ in 0..2 {
+        let value = client.call(lookup()).await.unwrap();
+        assert!(value["status"] == "unknown" && value["message_id"] == saved["message_id"]);
+        assert!(value["held"] == false && value["revision"] == 1);
+        assert!(value.as_object().unwrap().len() == 4);
+    }
+    assert!(client.call(Method::Status).await.unwrap()["sequence"] == sequence);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn offline_queue_requires_consent_and_never_retries_uncertain_work() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    client.call(Method::Disconnect).await.unwrap();
+    let id = token();
+    assert!(matches!(
+        client.call(queued(&id, 1, false)).await,
+        Err(Error::Invalid)
+    ));
+    let queued_receipt = client.call(queued(&id, 1, true)).await.unwrap();
+    assert!(queued_receipt["status"] == "queued");
+    let cancelled = client.call(queued(&token(), 1, true)).await.unwrap();
+    client
+        .call(Method::Cancel {
+            message_id: cancelled["message_id"].as_str().unwrap().into(),
+        })
+        .await
+        .unwrap();
+    server.stop().await;
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+    server.service.dispatch_queued(server.policy.clone()).await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    fake.uncertain.store(true, Ordering::Release);
+    client.call(Method::Connect).await.unwrap();
+    for _ in 0..2 {
+        server.service.dispatch_queued(server.policy.clone()).await;
+        let replay = client.call(queued(&id, 1, true)).await.unwrap();
+        assert!(
+            replay["status"] == "unknown" && replay["message_id"] == queued_receipt["message_id"]
+        );
+    }
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn drafts_and_delayed_claims_stay_on_their_admission_revision() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let a = client.call(Method::Devices).await.unwrap();
+    let first = a["devices"][0]["device_id"].as_str().unwrap();
+    let b = save(&mut client).await;
+    let id = token();
+    let recipient = format!("{id}@example.invalid");
+    let edit = || Method::UpdateDraft {
+        revision: 1,
+        draft_revision: 0,
+        recipient: recipient.clone(),
+        text: Some(token()),
+    };
+    let draft = client.call(edit()).await.unwrap();
+    let mut other = another(base.path()).await;
+    assert!(matches!(other.call(edit()).await, Err(Error::Conflict)));
+    client.call(queued(&id, 1, true)).await.unwrap();
+    client.call(choose(&b, 1)).await.unwrap();
+    for revision in [2, 3] {
+        let mut selected = another(base.path()).await;
+        selected.call(Method::Connect).await.unwrap();
+        let view = selected
+            .call(Method::Draft {
+                revision,
+                recipient: recipient.clone(),
+            })
+            .await
+            .unwrap();
+        server.service.dispatch_queued(server.policy.clone()).await;
+        if revision == 2 {
+            assert!(view["text"].is_null());
+            selected.call(choose(first, 2)).await.unwrap();
+        } else {
+            assert!(view["text"] == draft["text"]);
+            let page = selected
+                .call(Method::Messages { address: None })
+                .await
+                .unwrap();
+            assert!(page["rows"][0]["held"] == true);
+        }
+    }
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn revoked_send_grant_prevents_queued_dispatch() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    client.call(queued(&token(), 1, true)).await.unwrap();
+    server.policy.revoke();
+    server.service.dispatch_queued(server.policy.clone()).await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn sleep_link_loss_and_permission_denial_respect_pause_without_dispatch() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
+    assert!(server.service.recovery_tick().await);
+    // The provider invalidates MAP across resume, even before its next poll.
+    fake.status.lock().unwrap().map = false;
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 2);
+    fake.status.lock().unwrap().map = false;
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 3);
+    {
+        let mut status = fake.status.lock().unwrap();
+        status.map = false;
+        status.permission_required = true;
+    }
+    assert!(!server.service.recovery_tick().await);
+    assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+    server.stop().await;
+    let (server, _, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 3);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn late_group_evidence_isolates_history_and_never_fans_out() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+
+    let address = format!("{}@example.invalid", token());
+    let mut direct = incoming(&fake);
+    direct.evidence.sender = Some(address.clone());
+    let mut candidate = incoming(&fake);
+    candidate.evidence.sender = Some(address.clone());
+    candidate.evidence.observed_ms += 1;
+    let mut group = candidate.clone();
+    group.evidence.suspected_group = true;
+    // A later incomplete scan must not undo the group indication.
+    let (tx, rx) = mpsc::channel(4);
+    for observation in [direct.clone(), candidate.clone(), group, candidate.clone()] {
+        tx.send(Event::Observation {
+            live: false,
+            generation: 0,
+            observation,
+        })
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    server.service.receive(rx).await;
+
+    let page = client.call(Method::Conversations).await.unwrap();
+    assert!(page["sequence"] == 3 && page["rows"].as_array().unwrap().len() == 2);
+    let isolated = &page["rows"][0];
+    assert!(
+        isolated["text"] == candidate.evidence.body
+            && isolated["suspected_group"] == true
+            && isolated["read_only"] == true
+    );
+    let search = client
+        .call(Method::Search {
+            query: candidate.evidence.body,
+        })
+        .await
+        .unwrap();
+    assert!(search["rows"].as_array().unwrap().as_slice() == [isolated.clone()]);
+    let thread = client
+        .call(Method::Messages {
+            address: Some(address.clone()),
+        })
+        .await
+        .unwrap();
+    let rows = thread["rows"].as_array().unwrap();
+    assert!(
+        rows.len() == 1 && rows[0]["text"] == direct.evidence.body && rows[0]["read_only"] == false
+    );
+
+    // Neither the row ID nor a recipient list is a valid destination.
+    for recipient in [
+        isolated["message_id"].as_str().unwrap().to_owned(),
+        format!("{address},{}@example.invalid", token()),
+    ] {
+        for method in [
+            Method::SendScoped {
+                recipient: recipient.clone(),
+                request_id: token(),
+                text: token(),
+                revision: 1,
+            },
+            Method::Queue {
+                recipient,
+                request_id: token(),
+                text: token(),
+                revision: 1,
+                consent: true,
+            },
+        ] {
+            assert!(matches!(client.call(method).await, Err(Error::Invalid)));
+        }
+    }
+    server.service.dispatch_queued(server.policy.clone()).await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    assert!(client.call(Method::Conversations).await.unwrap() == page);
+
+    // Explicit one-to-one compose remains independent of the group row.
+    let receipt = client
+        .call(Method::SendScoped {
+            recipient: address,
+            request_id: token(),
+            text: token(),
+            revision: 1,
+        })
+        .await
+        .unwrap();
+    assert!(receipt["status"] == "accepted");
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_wire_access_ends_as_soon_as_a_second_phone_is_saved() {
+    use serde_json::{Value, json};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
+
+    // Model the original client frames without depending on v2 serialization.
+    async fn call(socket: &mut UnixStream, request: Value) -> Value {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        socket.write_u32(bytes.len() as u32).await.unwrap();
+        socket.write_all(&bytes).await.unwrap();
+        let size = socket.read_u32().await.unwrap();
+        assert!(size <= 1024 * 1024);
+        let mut bytes = vec![0; size as usize];
+        socket.read_exact(&mut bytes).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(response["id"] == request["id"] && response["jsonrpc"] == "2.0");
+        response
+    }
+
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let path = base.path().join("tuxt/tuxt.sock");
+    let mut legacy = UnixStream::connect(&path).await.unwrap();
+    let hello = json!({"jsonrpc":"2.0","id":1,"method":"system.hello","params":{"version":1}});
+    assert!(call(&mut legacy, hello.clone()).await["result"] == json!({"version":1}));
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"conversations.list"});
+    let page = call(&mut legacy, list).await;
+    assert!(page["result"]["sequence"] == 0 && page["result"].get("revision").is_none());
+
+    save(&mut client).await;
+    let submission = json!({"jsonrpc":"2.0","id":3,"method":"messages.send","params":{
+        "client_request_id":token(), "recipient":format!("{}@example.invalid",token()), "text":token()
+    }});
+    let rejected = call(&mut legacy, submission).await;
+    assert!(rejected["error"]["code"] == -32002 && rejected.get("result").is_none());
+    let mut fresh = UnixStream::connect(&path).await.unwrap();
+    assert!(call(&mut fresh, hello).await["error"]["code"] == -32002);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    assert!(client.call(Method::Status).await.unwrap()["sequence"] == 0);
+    server.stop().await;
+}

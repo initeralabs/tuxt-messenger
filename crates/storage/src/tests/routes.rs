@@ -117,6 +117,7 @@ async fn migrated_history_survives_switch_restart_and_return() {
     drop(db);
     let store = start(&dir, Mode::Existing, &bytes).await;
     assert!(store.route().await.unwrap() == Some(a.clone()));
+    assert_eq!(store.paused(a.scope).await, Ok(true));
     assert!(store.message(original).await.unwrap().unwrap().original == input.evidence);
     for (after, id) in [(0, original), (1, sent)] {
         assert!(
@@ -147,6 +148,7 @@ async fn migrated_history_survives_switch_restart_and_return() {
     let mut wake = store.subscribe();
     store.select_route(b.scope, 0).await.unwrap();
     store.select_route(b.scope, 1).await.unwrap();
+    wake.try_recv().unwrap();
     assert!(wake.try_recv().is_err());
     assert!(store.next_change(0).await.err() == Some(Error::Expired));
     assert!(store.message(original).await.unwrap().is_none());
@@ -444,7 +446,7 @@ async fn migration_rolls_back_bad_view_and_missing_parent_then_recovers_once() {
         "CREATE TRIGGER fault AFTER INSERT ON changes BEGIN SELECT RAISE(ABORT,'fault'); END;",
     ] {
         let mut db = open::keyed(&path, &Key(bytes.clone())).unwrap();
-        let migration = format!("{} {fault}", include_str!("../003.sql"));
+        let migration = format!("{} {fault}", include_str!("../004.sql"));
         assert!(open::upgrade(&mut db, &migration).is_err());
         drop(db);
         let db = open::keyed(&path, &Key(bytes.clone())).unwrap();
@@ -607,5 +609,450 @@ async fn claim_and_switch_cannot_both_commit() {
         _ => panic!("claim and selection failed to serialize"),
     }
     assert!(store.route().await.unwrap() == Some(b));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn registry_switch_and_pause_are_durable_and_atomic() {
+    let dir = private();
+    let bytes = key();
+    let store = start(&dir, Mode::Create, &bytes).await;
+    let a = bound(&store).await;
+    let b = route(observation().scope);
+    assert_eq!(store.paused(a.scope).await, Ok(false));
+    let mut duplicate = b.clone();
+    duplicate.scope.device = a.scope.device;
+    assert_eq!(store.save_route(duplicate).await, Err(Error::Conflict));
+    store.save_route(b.clone()).await.unwrap();
+    let registry = store.registry().await.unwrap();
+    assert!(registry.selected == Some(a.scope) && registry.routes == [a.clone(), b.clone()]);
+    assert_eq!(
+        store.set_paused(b.scope, false).await,
+        Err(Error::WrongRoute)
+    );
+    store.call(|db|{
+        db.execute_batch("CREATE TRIGGER stop_pause BEFORE UPDATE OF paused ON route BEGIN SELECT RAISE(ABORT,'fault'); END;")?;
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(
+        store.select_route(b.scope, registry.revision).await,
+        Err(Error::Database)
+    );
+    let unchanged = store.registry().await.unwrap();
+    assert!(unchanged.selected == registry.selected && unchanged.revision == registry.revision);
+    store
+        .call(|db| Ok(db.execute_batch("DROP TRIGGER stop_pause")?))
+        .await
+        .unwrap();
+    store
+        .select_route(b.scope, registry.revision)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let store = start(&dir, Mode::Existing, &bytes).await;
+    let after = store.registry().await.unwrap();
+    assert!(after.selected == Some(b.scope) && after.revision == registry.revision + 1);
+    assert_eq!(store.paused(b.scope).await, Ok(true));
+    store.set_paused(b.scope, false).await.unwrap();
+    store.select_route(b.scope, after.revision).await.unwrap();
+    assert_eq!(store.paused(b.scope).await, Ok(false));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn drafts_compare_revisions_across_clients_phones_and_deletions() {
+    let dir = private();
+    let bytes = key();
+    let store = start(&dir, Mode::Create, &bytes).await;
+    let a = bound(&store).await;
+    let b = route(observation().scope);
+    store.save_route(b.clone()).await.unwrap();
+    let req = request(a.scope);
+    let address = req.recipient;
+    let marker = req.body;
+    assert!(store.draft(a.scope, address.clone()).await.unwrap() == Draft::default());
+    let edit = || store.edit_draft(a.scope, address.clone(), 0, Some(marker.clone()));
+    let (left, right) = tokio::join!(edit(), edit());
+    assert!(matches!(
+        (left, right),
+        (Ok(_), Err(Error::Conflict)) | (Err(Error::Conflict), Ok(_))
+    ));
+    assert!(
+        store
+            .draft(a.scope, request(a.scope).recipient)
+            .await
+            .unwrap()
+            == Draft::default()
+    );
+    store.select_route(b.scope, 1).await.unwrap();
+    assert!(store.draft(a.scope, address.clone()).await.err() == Some(Error::WrongRoute));
+    assert!(
+        store
+            .edit_draft(a.scope, address.clone(), 1, None)
+            .await
+            .err()
+            == Some(Error::WrongRoute)
+    );
+    assert!(store.draft(b.scope, address.clone()).await.unwrap() == Draft::default());
+    store
+        .edit_draft(b.scope, address.clone(), 0, Some(token()))
+        .await
+        .unwrap();
+    store.select_route(a.scope, 2).await.unwrap();
+    store.close().await.unwrap();
+    inspect(dir.path(), marker.as_bytes(), bytes.as_ref());
+    inspect(dir.path(), address.as_bytes(), bytes.as_ref());
+    let store = start(&dir, Mode::Existing, &bytes).await;
+    let saved = store.draft(a.scope, address.clone()).await.unwrap();
+    assert!(saved.revision == 1 && saved.body == Some(marker));
+    let deleted = store
+        .edit_draft(a.scope, address.clone(), 1, None)
+        .await
+        .unwrap();
+    assert!(deleted.revision == 2 && deleted.body.is_none());
+    assert!(
+        store
+            .edit_draft(a.scope, address.clone(), 0, Some(token()))
+            .await
+            .err()
+            == Some(Error::Conflict)
+    );
+    assert!(store.draft(a.scope, address).await.unwrap() == deleted);
+    assert_eq!(store.high_water().await, Ok(0));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_consent_survives_restart_but_cannot_cross_a_switch() {
+    let dir = private();
+    let bytes = key();
+    let store = start(&dir, Mode::Create, &bytes).await;
+    let a = bound(&store).await;
+    let b = route(observation().scope);
+    store.save_route(b.clone()).await.unwrap();
+    let req = request(a.scope);
+    let (held, fresh) = store.enqueue(req.clone()).await.unwrap();
+    assert!(fresh && held.status == SendStatus::Queued);
+    assert!(store.prepare(req.clone()).await.err() == Some(Error::Conflict));
+    assert!(!store.claim(held.id, a.scope).await.unwrap());
+    assert!(store.fail_pending(held.id).await.err() == Some(Error::Conflict));
+    let now = request(a.scope);
+    let immediate = store.prepare(now.clone()).await.unwrap().0;
+    assert!(store.enqueue(now).await.err() == Some(Error::Conflict));
+    assert!(!store.claim_queued(immediate.id, a.scope).await.unwrap());
+    store.set_paused(a.scope, true).await.unwrap();
+    assert!(store.queued(a.scope).await.unwrap().is_empty());
+    assert!(!store.claim_queued(held.id, a.scope).await.unwrap());
+    store.close().await.unwrap();
+    inspect(dir.path(), req.body.as_bytes(), bytes.as_ref());
+    let store = start(&dir, Mode::Existing, &bytes).await;
+    assert!(store.enqueue(req.clone()).await.unwrap() == (held, false));
+    assert!(store.queued(a.scope).await.unwrap().is_empty());
+    store.set_paused(a.scope, false).await.unwrap();
+    let page = store.snapshot(a.scope, String::new(), 10).await.unwrap();
+    assert!(page.rows.iter().all(|r| !r.held));
+    let candidates = store.queued(a.scope).await.unwrap();
+    assert!(
+        candidates.len() == 1
+            && candidates[0].0 == held.id
+            && candidates[0].1.body == req.body
+            && candidates[0].1.recipient == req.recipient
+    );
+    store.select_route(b.scope, 1).await.unwrap();
+    store.set_paused(b.scope, false).await.unwrap();
+    assert!(store.queued(b.scope).await.unwrap().is_empty());
+    assert!(store.queued(a.scope).await.err() == Some(Error::WrongRoute));
+    assert!(!store.claim_queued(held.id, b.scope).await.unwrap());
+    assert!(store.cancel(held.id).await.err() == Some(Error::Conflict));
+    store.select_route(a.scope, 2).await.unwrap();
+    store.set_paused(a.scope, false).await.unwrap();
+    assert!(store.queued(a.scope).await.unwrap().is_empty());
+    assert!(!store.claim_queued(held.id, a.scope).await.unwrap());
+    assert!(store.enqueue(req.clone()).await.unwrap() == (held, false));
+    let page = store.snapshot(a.scope, String::new(), 10).await.unwrap();
+    assert!(
+        page.rows
+            .iter()
+            .any(|r| r.id == held.id && r.held && r.outbound == Some(SendStatus::Queued))
+    );
+    let cancelled = store.cancel(held.id).await.unwrap();
+    assert!(cancelled.status == SendStatus::Cancelled);
+    assert!(store.enqueue(req).await.unwrap() == (cancelled, false));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_queue_claim_recovers_unknown_once() {
+    let dir = private();
+    let bytes = key();
+    let store = start(&dir, Mode::Create, &bytes).await;
+    let scope = bound(&store).await.scope;
+    let req = request(scope);
+    let id = store.enqueue(req.clone()).await.unwrap().0.id;
+    let (first, second) =
+        tokio::join!(store.claim_queued(id, scope), store.claim_queued(id, scope));
+    assert_ne!(first.unwrap(), second.unwrap());
+    assert!(store.cancel(id).await.err() == Some(Error::Conflict));
+    store.close().await.unwrap();
+    for _ in 0..2 {
+        let store = start(&dir, Mode::Existing, &bytes).await;
+        assert!(store.queued(scope).await.unwrap().is_empty());
+        assert!(
+            store.enqueue(req.clone()).await.unwrap()
+                == (
+                    Receipt {
+                        id,
+                        status: SendStatus::Unknown
+                    },
+                    false
+                )
+        );
+        assert!(store.replay(req.clone()).await.err() == Some(Error::Conflict));
+        assert!(!store.claim_queued(id, scope).await.unwrap());
+        assert_eq!(store.high_water().await, Ok(3));
+        store.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn group_evidence_is_sticky_and_never_creates_a_direct_thread() {
+    let dir = private();
+    let bytes = key();
+    let store = start(&dir, Mode::Create, &bytes).await;
+    let mut input = bound_input(&store).await;
+    let scope = input.scope;
+    let sender = input.evidence.sender.clone().unwrap();
+    let (id, new) = store.apply_new(input.clone()).await.unwrap();
+    assert!(new);
+    input.evidence.body = token();
+    assert!(store.apply_new(input.clone()).await.unwrap() == (id, false));
+    input.evidence.suspected_group = true;
+    assert!(store.apply_new(input.clone()).await.unwrap() == (id, false));
+    input.external_id.push(1);
+    let (_, new) = store.apply_new(input.clone()).await.unwrap();
+    assert!(new);
+    input.evidence.suspected_group = false;
+    assert!(!store.apply_new(input).await.unwrap().1);
+    store.close().await.unwrap();
+    let store = start(&dir, Mode::Existing, &bytes).await;
+    let page = store.conversations(scope, 10).await.unwrap();
+    assert!(page.rows.len() == 2 && page.rows.iter().all(|r| r.suspected_group && r.ambiguous));
+    assert!(
+        store
+            .messages(scope, sender, 10)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn version_three_upgrade_retries_without_inventing_queue_consent() {
+    let dir = private();
+    let bytes = key();
+    let path = dir.path().join("history.db");
+    let input = observation();
+    let a = route(input.scope);
+    let b = route(observation().scope);
+    let req = request(a.scope);
+    let mut db = prior(dir.path(), &Key(bytes.clone()));
+    bind_old(&db, &a);
+    let incoming = seed(&db, &input);
+    let outgoing = send_old(&db, &req, "pending");
+    db.execute_batch(include_str!("../003.sql")).unwrap();
+    db.execute(
+        "INSERT INTO route(scope,locator) VALUES (?,?)",
+        params![scope_key(b.scope), b.locator],
+    )
+    .unwrap();
+    db.execute("UPDATE selection SET revision=9", []).unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
+
+    let interrupted = format!("{} DROP TABLE drafts;", include_str!("../004.sql"));
+    assert!(open::upgrade(&mut db, &interrupted).is_err());
+    drop(db);
+    let db = open::keyed(&path, &Key(bytes.clone())).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        3
+    );
+    assert!(
+        db.prepare("SELECT 1 FROM history WHERE message_id=? AND outbound='pending'")
+            .unwrap()
+            .exists([outgoing.0.as_bytes()])
+            .unwrap()
+    );
+    drop(db);
+    let store = start(&dir, Mode::Existing, &bytes).await;
+    let registry = store.registry().await.unwrap();
+    assert!(
+        registry.selected == Some(a.scope)
+            && registry.revision == 9
+            && registry.routes == [a.clone(), b]
+    );
+    assert!(store.message(incoming).await.unwrap().unwrap().original == input.evidence);
+    assert_eq!(store.paused(a.scope).await, Ok(true));
+    assert!(
+        store.replay(req.clone()).await.unwrap()
+            == Some(Receipt {
+                id: outgoing,
+                status: SendStatus::Failed
+            })
+    );
+    assert!(store.enqueue(req).await.err() == Some(Error::Conflict));
+    assert!(store.queued(a.scope).await.unwrap().is_empty());
+    assert_eq!(store.high_water().await, Ok(3));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn migration_isolates_address_lists_without_a_rescan() {
+    for conflict in [false, true] {
+        for alternate in [false, true] {
+            let dir = private();
+            let bytes = key();
+            let input = observation();
+            let scope = input.scope;
+            let db = prior(dir.path(), &Key(bytes.clone()));
+            bind_old(&db, &route(scope));
+            let id = seed(&db, &input);
+            if conflict {
+                db.execute(
+                    "INSERT INTO evidence SELECT message_id,1,?,sender,NULL,service,source_ms,observed_ms
+                     FROM evidence WHERE message_id=?",
+                    params![token(), id.0.as_bytes()],
+                ).unwrap();
+            }
+            let list = format!(
+                "{}{}{}",
+                token(),
+                if alternate { ';' } else { ',' },
+                token()
+            );
+            let sender = if alternate {
+                input.evidence.sender.unwrap()
+            } else {
+                list.clone()
+            };
+            db.execute(
+                "UPDATE evidence SET sender=?,alternate_sender=? WHERE message_id=? AND conflict=?",
+                params![sender, alternate.then_some(list), id.0.as_bytes(), conflict],
+            )
+            .unwrap();
+            if alternate {
+                // Model an already-upgraded preview with missing safety flags.
+                db.execute_batch(include_str!("../003.sql")).unwrap();
+                db.execute_batch(include_str!("../004.sql")).unwrap();
+                db.pragma_update(None, "user_version", 4).unwrap();
+            }
+            drop(db);
+            let store = start(&dir, Mode::Existing, &bytes).await;
+            let message = store.message(id).await.unwrap().unwrap();
+            assert!(message.original.suspected_group != conflict);
+            assert!(message.conflict.is_some_and(|e| e.suspected_group) == conflict);
+            let page = store.conversations(scope, 10).await.unwrap();
+            assert!(page.rows.len() == 1 && page.rows[0].ambiguous && page.rows[0].suspected_group);
+            assert!(
+                store
+                    .messages(scope, sender, 10)
+                    .await
+                    .unwrap()
+                    .rows
+                    .is_empty()
+            );
+            assert_eq!(store.high_water().await, Ok(1));
+            store.close().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn submission_receipts_are_bound_to_caller_and_selected_route() {
+    let dir = private();
+    let store = start(&dir, Mode::Create, &key()).await;
+    let a = bound(&store).await.scope;
+    let b = route(observation().scope);
+    store.save_route(b.clone()).await.unwrap();
+    let request = request(a);
+    let (queued, _) = store.enqueue(request.clone()).await.unwrap();
+    let lookup =
+        |scope, caller| store.submission_receipt(scope, caller, request.request_id.clone());
+    assert!(lookup(a, token()).await.unwrap().is_none());
+    assert!(lookup(a, request.caller.clone()).await.unwrap() == Some((queued, false)));
+    store.select_route(b.scope, 1).await.unwrap();
+    assert!(lookup(a, request.caller.clone()).await.err() == Some(Error::WrongRoute));
+    assert!(
+        lookup(b.scope, request.caller.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.select_route(a, 2).await.unwrap();
+    assert!(lookup(a, request.caller.clone()).await.unwrap() == Some((queued, true)));
+    let cancelled = store.cancel(queued.id).await.unwrap();
+    assert!(lookup(a, request.caller.clone()).await.unwrap() == Some((cancelled, false)));
+    assert_eq!(store.high_water().await, Ok(2));
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn outbox_review_pages_are_complete_and_expire_on_change() {
+    let dir = private();
+    let store = start(&dir, Mode::Create, &key()).await;
+    let a = bound(&store).await.scope;
+    let b = route(observation().scope);
+    store.save_route(b.clone()).await.unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..101 {
+        expected.push(store.enqueue(request(a)).await.unwrap().0.id);
+    }
+    for state in [
+        SendStatus::Accepted,
+        SendStatus::Failed,
+        SendStatus::Unknown,
+    ] {
+        let id = store.prepare(request(a)).await.unwrap().0.id;
+        assert!(store.claim(id, a).await.unwrap());
+        store.finish(id, state).await.unwrap();
+        if state == SendStatus::Unknown {
+            expected.push(id);
+        }
+    }
+    let first = store.outbox(a, 0, None, 100).await.unwrap();
+    assert_eq!(first.rows.len(), 100);
+    let seq = Some(first.sequence);
+    let last = store.outbox(a, 100, seq, 100).await.unwrap();
+    assert_eq!(last.rows.len(), 2);
+    for row in first.rows.iter().chain(&last.rows) {
+        let index = expected.iter().position(|id| *id == row.id).unwrap();
+        expected.swap_remove(index);
+        assert!(!row.held);
+    }
+    assert!(expected.is_empty());
+    assert!(store.outbox(a, 100, None, 100).await.err() == Some(Error::Invalid));
+    let queued = first
+        .rows
+        .iter()
+        .find(|row| row.outbound == Some(SendStatus::Queued))
+        .unwrap();
+    store.cancel(queued.id).await.unwrap();
+    assert!(store.outbox(a, 100, seq, 100).await.err() == Some(Error::Expired));
+    store.select_route(b.scope, 1).await.unwrap();
+    assert!(store.outbox(a, 0, None, 100).await.err() == Some(Error::WrongRoute));
+    assert!(
+        store
+            .outbox(b.scope, 0, None, 100)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    store.select_route(a, 2).await.unwrap();
+    let fresh = store.outbox(a, 0, None, 200).await.unwrap();
+    assert_eq!(fresh.rows.len(), 101);
+    assert_eq!(fresh.rows.iter().filter(|row| row.held).count(), 100);
     store.close().await.unwrap();
 }

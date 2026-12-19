@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use tuxt_storage::Registry;
+
+#[derive(Default)]
+pub(crate) struct Session {
+    pub version: u32,
+    revision: Option<i64>,
+    locked_hello: bool,
+}
+
+impl Session {
+    pub(super) fn validate(&mut self, registry: &Registry, method: &Method) -> Result<(), Error> {
+        let multiple = registry.routes.len() > 1;
+        if self.version == 1
+            && (multiple
+                || matches!(
+                    method,
+                    Method::Devices
+                        | Method::Outbox { .. }
+                        | Method::Receipt { .. }
+                        | Method::Draft { .. }
+                        | Method::UpdateDraft { .. }
+                        | Method::Queue { .. }
+                        | Method::SaveDevice { .. }
+                        | Method::SelectDevice { .. }
+                        | Method::SendScoped { .. }
+                        | Method::WatchScoped { .. }
+                ))
+        {
+            return Err(Error::Version);
+        }
+        if self.revision.is_some_and(|r| r != registry.revision) {
+            return Err(Error::Expired);
+        }
+        // A locked hello cannot see the selection. Only explicit unlock may
+        // establish that missing pin once multiple phones exist.
+        let unlocking = self.locked_hello && matches!(method, Method::Unlock);
+        self.locked_hello = false;
+        if self.revision.is_none() && multiple && registry.selected.is_some() && !unlocking {
+            return Err(Error::Expired);
+        }
+        if registry.selected.is_some() {
+            self.revision = Some(registry.revision);
+        }
+        match method {
+            Method::Watch { .. } | Method::Send { .. } if multiple => Err(Error::Expired),
+            Method::Outbox { revision, .. }
+            | Method::Receipt { revision, .. }
+            | Method::Draft { revision, .. }
+            | Method::UpdateDraft { revision, .. }
+            | Method::Queue { revision, .. }
+            | Method::WatchScoped { revision, .. }
+            | Method::SendScoped { revision, .. }
+            | Method::SelectDevice { revision, .. }
+                if *revision != registry.revision =>
+            {
+                Err(Error::Expired)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn response(&self, mut value: Value, revision: i64) -> Value {
+        if self.version > 1 && value.is_object() {
+            value["revision"] = json!(revision);
+        }
+        value
+    }
+}
+
+impl Service {
+    pub(crate) async fn hello(&self, session: &mut Session, version: u32) -> Reply {
+        let history = self.history.read().await;
+        if let Some((store, tag)) = history.as_ref()
+            && self.check(tag).await.is_ok()
+        {
+            let registry = store.registry().await.map_err(storage)?;
+            if version == 1 && registry.routes.len() > 1 {
+                return Err(Error::Version);
+            }
+            session.revision = registry.selected.map(|_| registry.revision);
+        } else {
+            session.locked_hello = true;
+        }
+        session.version = version;
+        if version == 1 {
+            Ok(json!({"version":1}))
+        } else {
+            Ok(json!({"version":version,"revision":session.revision}))
+        }
+    }
+
+    pub(super) async fn change_device(
+        &self,
+        method: Method,
+        session: &mut Session,
+        policy: &Policy,
+    ) -> Reply {
+        // The fair write lock drains old readers (including provider claims)
+        // and stops new admissions. Sleeping watches release their read lock.
+        let history = self.history.write().await;
+        let (store, tag) = history.as_ref().ok_or(Error::Locked)?;
+        self.check(tag).await?;
+        let registry = store.registry().await.map_err(storage)?;
+        session.validate(&registry, &method)?;
+        if !policy.can_admin() || self.stopping.load(Ordering::Acquire) {
+            return Err(Error::Forbidden);
+        }
+        match method {
+            Method::SaveDevice { locator } => {
+                if !tuxt_bluetooth::valid_locator(&locator) {
+                    return Err(Error::Invalid);
+                }
+                // An exact saved locator can be listed again. Never change
+                // its binding or select it as a side effect of repeated save.
+                if let Some(existing) = registry
+                    .routes
+                    .iter()
+                    .find(|r| r.locator.eq_ignore_ascii_case(&locator))
+                {
+                    return Ok(
+                        json!({"device_id":existing.scope.device.to_string(),"revision":registry.revision}),
+                    );
+                }
+                let route = new_route(locator);
+                let id = route.scope.device;
+                store.save_route(route).await.map_err(storage)?;
+                Ok(json!({"device_id":id.to_string(),"revision":registry.revision}))
+            }
+            Method::SelectDevice {
+                device_id,
+                revision,
+            } => {
+                let id = Uuid::parse_str(&device_id).map_err(|_| Error::Invalid)?;
+                let scope = registry
+                    .routes
+                    .iter()
+                    .find(|r| r.scope.device == id)
+                    .ok_or(Error::NotFound)?
+                    .scope;
+                if registry.selected != Some(scope) {
+                    self.phone.disconnect().await?;
+                    self.check(tag).await?;
+                    if !policy.can_admin() || self.stopping.load(Ordering::Acquire) {
+                        return Err(Error::Forbidden);
+                    }
+                    store.select_route(scope, revision).await.map_err(storage)?;
+                }
+                let current = store.registry().await.map_err(storage)?;
+                Ok(json!({"device_id":id.to_string(),"revision":current.revision}))
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+}
+
+pub(super) fn new_route(locator: String) -> Route {
+    Route {
+        locator,
+        scope: Scope {
+            provider: Uuid::now_v7(),
+            account: Uuid::now_v7(),
+            device: Uuid::now_v7(),
+            store: Uuid::now_v7(),
+        },
+    }
+}

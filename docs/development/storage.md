@@ -26,7 +26,11 @@ with a fake key source. They never open a desktop keyring, contact a phone or su
   a single sender is supplied. Existing blank senders are treated as absent
   when read, without rewriting the stored evidence. A disputed address or the first conflicting retrieval also makes
   status ambiguous. That conflict is retained alongside the original and freezes
-  further reconciliation. No normalization or group inference is attempted.
+  further content reconciliation. New group evidence can still make
+  the original or disputed row read-only. At open, the upgrade transaction
+  flags comma- or semicolon-separated addresses in either sender field,
+  including unclassified rows from early schema 4 previews. It preserves
+  the addresses and change sequence. Take a fresh snapshot after upgrading.
 - One immediate transaction updates the mapping, evidence, per-scope
   `progress` and global `changes`. Checkpoints are monotonic unsigned counters
   supplied by the provider. A checkpoint is independent of event
@@ -43,7 +47,7 @@ application ID and schema version. It upgrades version 1 in one transaction.
 The worker admits no calls until migration and recovery commit. A failed
 upgrade leaves the previous version available to retry with its original key.
 
-- Schema 2 used a singleton route. The daemon still supports only initial
+- Schema 2 used a singleton route. The M2 daemon supported only initial
   binding or reconnection to that exact scope and locator. A complete contact refresh replaces
   the cache in one transaction. Search matches literal substrings of text,
   addresses and cached names with SQLite's ASCII case folding.
@@ -75,8 +79,14 @@ contacts, requests and outbound payloads.
 ## M3 offline storage review
 
 [Migration 3](../../crates/storage/src/003.sql) supports multiple saved
-routes. Only storage tests can request a switch. Production retains the
-single-phone workflow. Opening a store with this build **upgrades it**.
+routes. At the first review point only storage tests could switch.
+The [new daemon](m3-checkpoints.md) exposes guarded switching and applies
+[migration 4](../../crates/storage/src/004.sql) in the same transaction.
+Existing routes start paused. The migration retains outbox row IDs and
+classifies all existing intents as immediate. New delayed requests carry
+explicit consent and the admission revision. Draft deletion stores a null
+body with the incremented draft revision to prevent stale recreation.
+Group evidence is sticky and keeps the message out of direct threads. Opening a store with this build **upgrades it**.
 Use temporary synthetic stores for this review.
 
 ### Upgrade and rollback
@@ -139,8 +149,8 @@ cursor returns `expired`. Clients resnapshot instead of skipping events.
 Wakeups carry no cached IDs.
 
 A numeric cursor equal to the switch boundary cannot distinguish sessions.
-Before enabling switching, bind snapshots, watches and admissions to the
-selection revision and scope. Reject old revisions even at equal sequences,
+The daemon now pins watches and admissions to a selection revision.
+Reject old revisions even at equal sequences,
 invalidate cached rows and subscriptions, and reload a consistent snapshot.
 The daemon must also drain old admissions and reject late callbacks by
 session generation, including after a return to the same phone.

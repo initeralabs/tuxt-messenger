@@ -33,6 +33,22 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   leaves the daemon's prior snapshot intact. Expanded name and number pairs
   have an 8 MiB aggregate limit and at most 65,536 rows.
 
+## M3 listing evidence
+
+The [synthetic MAP exchange](../../protocols/map/tests/client.rs)
+checks the GetMessagesListing ParameterMask and a multi-address reply.
+The [provider tests](../../crates/providers/bluetooth/src/tests.rs)
+cover refusal and evidence that appears only on an earlier page.
+The provider requests sender and recipient addressing on the supplemental
+page with parameter mask `0x28`. It keeps a multiple-address flag and
+discards the recipient field. The overlapping scan also preserves any
+such flags supplied by the phone. The original listing and preview calls
+retain their masks. If the phone rejects the supplemental request as
+unsupported or malformed, use the original listing once. An access
+denial stops recovery. Test the supplemental request on each authorized
+configuration before relying on it. Missing metadata cannot establish
+that an apparent direct message really is one.
+
 ## Reconciliation and submission
 
 A 16-command actor owns navigation and all MAP operations. Connection has a

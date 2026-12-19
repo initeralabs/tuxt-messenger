@@ -261,7 +261,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
 
     pub async fn list(&mut self, offset: u16, count: u16) -> Result<Vec<listing::Entry>, Error> {
-        self.list_inner(offset, count, None).await
+        self.list_inner(offset, count, 0x1f, None).await
+    }
+
+    /// Supplemental inbox evidence only. Request sender and recipient
+    /// addressing without subjects or names. The parser discards recipients.
+    pub async fn list_participants(&mut self, count: u16) -> Result<Vec<listing::Entry>, Error> {
+        self.list_inner(0, count, (1 << 3) | (1 << 5), None).await
     }
 
     /// Request short subjects only, for matching a controlled reply before retrieval.
@@ -269,37 +275,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         if length == 0 {
             return Err(Error::InvalidListing);
         }
-        self.list_inner(0, count, Some(length)).await
+        self.list_inner(0, count, 1, Some(length)).await
     }
 
     async fn list_inner(
         &mut self,
         offset: u16,
         count: u16,
+        mask: u8,
         preview: Option<u8>,
     ) -> Result<Vec<listing::Entry>, Error> {
         if count == 0 {
             return Err(Error::InvalidListing);
         }
-        // MaxListCount, ListStartOffset and ParameterMask (subject, date, sender name/address, type).
+        // MaxListCount, ListStartOffset and ParameterMask.
         let [a, b] = count.to_be_bytes();
         let [c, d] = offset.to_be_bytes();
-        let mut params = vec![
-            1,
-            2,
-            a,
-            b,
-            2,
-            2,
-            c,
-            d,
-            16,
-            4,
-            0,
-            0,
-            0,
-            if preview.is_some() { 1 } else { 0x1f },
-        ];
+        let mut params = vec![1, 2, a, b, 2, 2, c, d, 16, 4, 0, 0, 0, mask];
         if let Some(length) = preview {
             params.extend([19, 1, length]);
         }

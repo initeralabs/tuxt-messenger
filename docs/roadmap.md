@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-**M0 complete. M1 exit checks passed on one iMessage setup.** The [M2 implementation](development/daemon.md) is complete. A controlled iMessage exchange, offline restart and physical link recovery passed on one setup. Start M3 with the [offline storage review](development/m3.md). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
+**M0 complete. M1 exit checks passed on one iMessage setup.** The [M2 implementation](development/daemon.md) is complete. A controlled iMessage exchange, offline restart and physical link recovery passed on one setup. M3 has reached [offline exit review](development/m3-checkpoints.md). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |

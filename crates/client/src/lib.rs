@@ -19,7 +19,7 @@ use tokio::{
     time::timeout,
 };
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -55,6 +55,12 @@ pub enum Method {
     Unlock,
     #[serde(rename = "system.status")]
     Status,
+    #[serde(rename = "devices.list")]
+    Devices,
+    #[serde(rename = "devices.save")]
+    SaveDevice { locator: String },
+    #[serde(rename = "devices.select")]
+    SelectDevice { device_id: String, revision: i64 },
     #[serde(rename = "devices.pair")]
     Pair { locator: String },
     #[serde(rename = "devices.connect")]
@@ -76,10 +82,86 @@ pub enum Method {
         #[serde(rename = "client_request_id")]
         request_id: String,
     },
+    #[serde(rename = "messages.send_scoped")]
+    SendScoped {
+        recipient: String,
+        text: String,
+        #[serde(rename = "client_request_id")]
+        request_id: String,
+        revision: i64,
+    },
+    #[serde(rename = "messages.outbox")]
+    Outbox {
+        revision: i64,
+        offset: i64,
+        sequence: Option<i64>,
+    },
+    /// Inspect a local outcome without admitting or dispatching a request.
+    #[serde(rename = "messages.receipt")]
+    Receipt {
+        #[serde(rename = "client_request_id")]
+        request_id: String,
+        revision: i64,
+    },
+    #[serde(rename = "messages.queue")]
+    Queue {
+        recipient: String,
+        text: String,
+        #[serde(rename = "client_request_id")]
+        request_id: String,
+        revision: i64,
+        consent: bool,
+    },
+    #[serde(rename = "drafts.get")]
+    Draft { recipient: String, revision: i64 },
+    #[serde(rename = "drafts.update")]
+    UpdateDraft {
+        recipient: String,
+        revision: i64,
+        draft_revision: i64,
+        // Require an explicit null for deletion.
+        #[serde(deserialize_with = "Option::deserialize")]
+        text: Option<String>,
+    },
     #[serde(rename = "messages.cancel")]
     Cancel { message_id: String },
     #[serde(rename = "events.next")]
     Watch { after: i64 },
+    #[serde(rename = "events.next_scoped")]
+    WatchScoped { after: i64, revision: i64 },
+}
+
+/// Resume from a scoped snapshot, never from the sequence alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub revision: i64,
+    pub sequence: i64,
+}
+
+impl TryFrom<&Value> for Cursor {
+    type Error = Error;
+
+    fn try_from(value: &Value) -> Result<Self, Error> {
+        let field = |name: &str| {
+            value[name]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or(Error::Invalid)
+        };
+        Ok(Self {
+            revision: field("revision")?,
+            sequence: field("sequence")?,
+        })
+    }
+}
+
+impl Cursor {
+    pub fn watch(self) -> Method {
+        Method::WatchScoped {
+            after: self.sequence,
+            revision: self.revision,
+        }
+    }
 }
 
 pub struct Request {
@@ -116,10 +198,12 @@ struct Frame {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Fault {
     code: i32,
     message: Error,
+    // As for receipts, require a JSON object and reject additional fields.
+    #[serde(flatten, skip_serializing)]
+    extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,27 +219,65 @@ enum Response<T = Value> {
 struct Receipt {
     message_id: String,
     status: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    revision: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    held: Option<bool>,
     // Require a map, excluding serde's positional struct representation.
     #[serde(flatten, skip_serializing)]
     extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+// Explicit null must never be treated as an omitted receipt field.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil())
 }
 
-async fn read_receipt(stream: &mut (impl AsyncRead + Unpin)) -> Result<Response, Error> {
+#[derive(Clone, Copy)]
+enum ReceiptKind {
+    Immediate,
+    Delayed,
+    Lookup(i64),
+}
+
+async fn read_receipt(
+    stream: &mut (impl AsyncRead + Unpin),
+    kind: ReceiptKind,
+) -> Result<Response, Error> {
+    let revision = match kind {
+        ReceiptKind::Lookup(revision) => Some(revision),
+        _ => None,
+    };
     match read::<Response<Receipt>>(stream).await? {
         Response::Success {
             jsonrpc,
             id,
             result,
         } if result.extra.is_empty()
+            && result.revision == revision
+            && result.held.is_some() == revision.is_some()
+            && (result.held != Some(true) || result.status == "queued")
             && valid_id(&result.message_id)
-            && matches!(
-                result.status.as_str(),
-                "pending" | "submitting" | "accepted" | "unknown" | "cancelled" | "failed"
-            ) =>
+            && match result.status.as_str() {
+                "queued" => !matches!(kind, ReceiptKind::Immediate),
+                "pending" => !matches!(kind, ReceiptKind::Delayed),
+                "submitting" | "accepted" | "unknown" | "cancelled" | "failed" => true,
+                _ => false,
+            } =>
         {
             Ok(Response::Success {
                 jsonrpc,
@@ -175,6 +297,11 @@ async fn read<T: DeserializeOwned>(stream: &mut (impl AsyncRead + Unpin)) -> Res
     }
     let mut body = vec![0; len];
     stream.read_exact(&mut body).await.map_err(|_| Error::Io)?;
+    // This protocol has no positional or batch frames. Serde can otherwise
+    // interpret an array as a struct in declaration order.
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(Error::Invalid);
+    }
     serde_json::from_slice(&body).map_err(|_| Error::Invalid)
 }
 
@@ -226,6 +353,7 @@ pub async fn write_response(
             id,
             error: Fault {
                 code: message as i32,
+                extra: Default::default(),
                 message,
             },
         },
@@ -300,9 +428,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let mut stream = self.stream.take().ok_or(Error::Io)?;
         let id = self.next;
         self.next = id.checked_add(1).ok_or(Error::Expired)?;
-        let sending = matches!(method, Method::Send { .. });
+        let receipt = match method {
+            Method::Receipt { revision, .. } => Some(ReceiptKind::Lookup(revision)),
+            Method::Send { .. } | Method::SendScoped { .. } => Some(ReceiptKind::Immediate),
+            Method::Queue { .. } => Some(ReceiptKind::Delayed),
+            _ => None,
+        };
+        let sending = matches!(receipt, Some(ReceiptKind::Immediate | ReceiptKind::Delayed));
+        let outbox = match method {
+            Method::Outbox {
+                revision, sequence, ..
+            } => Some((revision, sequence)),
+            _ => None,
+        };
         let cursor = match method {
-            Method::Watch { after } => Some(after),
+            Method::Watch { after } => Some((after, None)),
+            Method::WatchScoped { after, revision } => Some((after, Some(revision))),
             _ => None,
         };
         let interrupted = |error| if sending { Error::Uncertain } else { error };
@@ -316,8 +457,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 },
             )
             .await?;
-            if sending {
-                read_receipt(&mut stream).await
+            if let Some(kind) = receipt {
+                read_receipt(&mut stream, kind).await
             } else {
                 read(&mut stream).await
             }
@@ -330,21 +471,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 id: got, result, ..
             } if got == id => Ok(result),
             Response::Failure { id: got, error, .. }
-                if got == id && error.code == error.message as i32 =>
+                if got == id && error.extra.is_empty() && error.code == error.message as i32 =>
             {
                 Err(error.message)
             }
             _ => return Err(interrupted(Error::Invalid)),
         };
-        if let (Some(after), Ok(event)) = (cursor, &result)
+        if let (Some((after, revision)), Ok(event)) = (cursor, &result)
             && !event.is_null()
         {
             let sequence = event["sequence"].as_i64().ok_or(Error::Invalid)?;
             if !event["message_id"].as_str().is_some_and(valid_id) {
                 return Err(Error::Invalid);
             }
-            if after.checked_add(1) != Some(sequence) {
+            if after.checked_add(1) != Some(sequence)
+                || revision.is_some_and(|r| event["revision"].as_i64() != Some(r))
+            {
                 return Err(Error::Expired);
+            }
+        }
+        if let (Some((revision, sequence)), Ok(page)) = (outbox, &result) {
+            let at = Cursor::try_from(page)?;
+            if revision != at.revision || sequence.is_some_and(|seq| seq != at.sequence) {
+                return Err(Error::Expired);
+            }
+            let rows = page["rows"].as_array().ok_or(Error::Invalid)?;
+            let truncated = page["truncated"].as_bool().ok_or(Error::Invalid)?;
+            if (truncated && rows.is_empty())
+                || rows.len() > 100
+                || rows.iter().any(|row| {
+                    !row["message_id"].as_str().is_some_and(valid_id)
+                        || !matches!(
+                            row["status"].as_str(),
+                            Some("pending" | "queued" | "submitting" | "unknown")
+                        )
+                        || !row["held"].is_boolean()
+                        || (row["held"] == true && row["status"] != "queued")
+                })
+            {
+                return Err(Error::Invalid);
             }
         }
         self.stream = Some(stream);
@@ -507,9 +672,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn positional_faults_and_responses_cannot_confirm_a_submission() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for frame in [
+            json!({"jsonrpc":"2.0","id":1,"error":[-32007,"conflict"]}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32007,"message":"conflict","extra":false}}),
+            json!(["2.0",1,{"message_id":id,"status":"accepted"}]),
+            json!(["2.0",1,{"code":-32007,"message":"conflict"}]),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            write(&mut server, frame).await.unwrap();
+            let send = Method::Send {
+                request_id: id.clone(),
+                recipient: id.clone(),
+                text: id.clone(),
+            };
+            assert_eq!(client.call(send).await, Err(Error::Uncertain));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
     async fn send_receipts_preserve_all_durable_states() {
         let id = uuid::Uuid::from_u128(1).to_string();
         for status in [
+            "queued",
             "pending",
             "submitting",
             "accepted",
@@ -526,12 +717,133 @@ mod tests {
             write_response(&mut server, 1, Ok(receipt.clone()))
                 .await
                 .unwrap();
-            let send = Method::Send {
-                request_id: id.clone(),
-                recipient: id.clone(),
-                text: id.clone(),
+            let send = if status == "queued" {
+                Method::Queue {
+                    request_id: id.clone(),
+                    recipient: id.clone(),
+                    text: id.clone(),
+                    consent: true,
+                    revision: 1,
+                }
+            } else {
+                Method::Send {
+                    request_id: id.clone(),
+                    recipient: id.clone(),
+                    text: id.clone(),
+                }
             };
             assert_eq!(client.call(send).await, Ok(receipt));
+        }
+    }
+
+    #[tokio::test]
+    async fn contradictory_consent_states_are_uncertain() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for (method, status) in [
+            (
+                Method::Queue {
+                    request_id: id.clone(),
+                    recipient: id.clone(),
+                    text: id.clone(),
+                    consent: true,
+                    revision: 1,
+                },
+                "pending",
+            ),
+            (
+                Method::SendScoped {
+                    request_id: id.clone(),
+                    recipient: id.clone(),
+                    text: id.clone(),
+                    revision: 1,
+                },
+                "queued",
+            ),
+            (
+                Method::Send {
+                    request_id: id.clone(),
+                    recipient: id.clone(),
+                    text: id.clone(),
+                },
+                "queued",
+            ),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            write_response(&mut server, 1, Ok(json!({"message_id":id,"status":status})))
+                .await
+                .unwrap();
+            assert_eq!(client.call(method).await, Err(Error::Uncertain));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
+    async fn outbox_never_accepts_stale_or_unusable_pages() {
+        for (page, error) in [
+            (
+                json!({"revision":2,"sequence":3,"rows":[],"truncated":false}),
+                Error::Expired,
+            ),
+            (
+                json!({"revision":1,"sequence":4,"rows":[],"truncated":false}),
+                Error::Expired,
+            ),
+            (
+                json!({"revision":1,"sequence":3,"rows":[],"truncated":true}),
+                Error::Invalid,
+            ),
+            (
+                json!({"revision":1,"sequence":3,"rows":[{}],"truncated":false}),
+                Error::Invalid,
+            ),
+            (json!({"revision":1,"sequence":3}), Error::Invalid),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            write_response(&mut server, 1, Ok(page)).await.unwrap();
+            let method = Method::Outbox {
+                revision: 1,
+                offset: 1,
+                sequence: Some(3),
+            };
+            assert_eq!(client.call(method).await, Err(error));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_requires_exact_scope_and_consistent_held_state() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for fields in [
+            r#""status":"accepted","revision":2,"held":false"#,
+            r#""status":"accepted","revision":1,"held":true"#,
+            r#""status":"unknown","revision":1"#,
+            r#""status":"unknown","revision":1,"held":null"#,
+            r#""status":"unknown","status":"accepted","revision":1,"held":false"#,
+            r#""status":"queued","revision":1,"held":true,"held":false"#,
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let reply =
+                format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"message_id":"{id}",{fields}}}}}"#);
+            server.write_u32(reply.len() as u32).await.unwrap();
+            server.write_all(reply.as_bytes()).await.unwrap();
+            let lookup = Method::Receipt {
+                request_id: id.clone(),
+                revision: 1,
+            };
+            assert_eq!(client.call(lookup).await, Err(Error::Invalid));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
         }
     }
 
@@ -580,5 +892,33 @@ mod tests {
             assert_eq!(client.call(Method::Watch { after: 1 }).await, Err(error));
             assert_eq!(client.call(Method::Status).await, Err(Error::Io));
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_watch_expires_even_if_sequence_continues() {
+        let (local, mut server) = tokio::io::duplex(512);
+        let mut client = Client {
+            stream: Some(local),
+            next: 1,
+        };
+        let snapshot = json!({"revision":2,"sequence":4});
+        let cursor = Cursor::try_from(&snapshot).unwrap();
+        let event =
+            json!({"revision":3,"sequence":5,"message_id":uuid::Uuid::from_u128(1).to_string()});
+        write_response(&mut server, 1, Ok(event)).await.unwrap();
+        assert_eq!(client.call(cursor.watch()).await, Err(Error::Expired));
+        assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        assert!(Cursor::try_from(&json!({"sequence":5})).is_err());
+    }
+
+    #[test]
+    fn deleting_a_draft_requires_explicit_null() {
+        let mut update = json!({"method":"drafts.update","params":{"revision":1,"recipient":uuid::Uuid::from_u128(1).to_string(),"draft_revision":0}});
+        assert!(serde_json::from_value::<Method>(update.clone()).is_err());
+        update["params"]["text"] = Value::Null;
+        assert!(matches!(
+            serde_json::from_value::<Method>(update),
+            Ok(Method::UpdateDraft { text: None, .. })
+        ));
     }
 }

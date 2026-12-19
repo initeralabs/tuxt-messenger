@@ -31,6 +31,14 @@ pub struct Scan {
     /// The work budget, unstable pages or a repeated page prevented progress.
     /// Even a stable scan covers only the phone's visible window.
     pub gap: bool,
+    multiple_addresses: BTreeSet<u64>,
+}
+
+impl Scan {
+    /// Retain only a flag for scheduled handles across overlapping pages.
+    pub fn multiple_addresses(&self, handle: &Handle) -> bool {
+        self.multiple_addresses.contains(&handle.numeric())
+    }
 }
 
 impl Batch {
@@ -67,6 +75,14 @@ impl Batch {
         }
         self.seen.insert(id);
         self.pending.push_back(handle);
+    }
+
+    fn schedule_row(&mut self, row: crate::listing::Entry, scan: &mut Scan) {
+        let id = row.handle.numeric();
+        self.schedule(row.handle);
+        if row.multiple_addresses && self.seen.contains(&id) {
+            scan.multiple_addresses.insert(id);
+        }
     }
 
     /// Coalesce overflow into one follow-up scan in a fresh batch.
@@ -144,11 +160,12 @@ impl Batch {
                 let before = visited.len();
                 for row in rows {
                     let id = row.handle.numeric();
-                    self.schedule(row.handle);
-                    if self.overflow {
-                        break;
+                    self.schedule_row(row, &mut scan);
+                    // Finish this page even on overflow. A later duplicate
+                    // can still provide evidence for a scheduled retrieval.
+                    if !self.overflow {
+                        visited.insert(id);
                     }
-                    visited.insert(id);
                 }
                 if self.overflow || (!boundary_only && before == visited.len()) {
                     break;
@@ -162,7 +179,7 @@ impl Batch {
             let head = client.list(0, count).await?;
             let changed = shifted || head.iter().map(|r| r.handle.numeric()).ne(leading);
             for row in head {
-                self.schedule(row.handle);
+                self.schedule_row(row, &mut scan);
             }
             scan.moved |= changed;
             scan.gap = !exhausted || self.overflow || changed;

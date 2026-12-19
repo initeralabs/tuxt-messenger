@@ -31,16 +31,18 @@ async fn run() -> io::Result<()> {
     }
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let instance = paths::Instance::start()?;
-    let policy = Arc::new(server::Policy::local(
-        std::env::current_exe()?.with_file_name("tuxt"),
-    ));
+    let policy = Arc::new(
+        server::Policy::local(std::env::current_exe()?.with_file_name("tuxt"))
+            .with_integration(instance.data.join("integration")),
+    );
     let (provider, events) = tuxt_bluetooth::Provider::start();
     let service = Arc::new(service::Service::new(
         instance.data.clone(),
         Arc::new(keys::Desktop),
         Arc::new(provider),
     ));
-    // Startup never generates a key, prompts or initiates a radio operation.
+    // Opening never generates a key or prompts. Recovery below can reconnect
+    // a previously enabled route and dispatch explicitly consented work.
     let _ = service.open(Mode::Existing, false).await;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let stop = async move {
@@ -49,14 +51,18 @@ async fn run() -> io::Result<()> {
             _=term.recv()=>Ok(()),
         }
     };
+    let recovery = tokio::spawn(service.clone().recover(policy.clone()));
     let result = tokio::select! {
         result=server::serve(&instance.listener,service.clone(),policy,stop)=>result,
         _=service.monitor()=>Err(io::ErrorKind::BrokenPipe.into()),
         _=service.receive(events)=>Err(io::ErrorKind::BrokenPipe.into()),
     };
+    service.stop_admissions();
+    let recovered = recovery.await;
     service
         .shutdown()
         .await
         .map_err(|_| io::ErrorKind::BrokenPipe)?;
+    recovered.map_err(|_| io::ErrorKind::BrokenPipe)?;
     result
 }

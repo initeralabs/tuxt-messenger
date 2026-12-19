@@ -32,6 +32,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Default, Clone, Copy)]
 pub struct Status {
+    pub permission_required: bool,
     pub paired: bool,
     pub map: bool,
     pub mns: bool,
@@ -40,6 +41,7 @@ pub struct Status {
     pub gap: bool,
     pub scope: Option<Scope>,
     generation: u64,
+    suspend_time: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +51,32 @@ pub enum Outcome {
     Unknown,
 }
 
+// BOOTTIME advances during suspend, MONOTONIC does not. Read monotonic
+// last so a descheduled sampler underestimates, never inflates, sleep.
+fn suspend_time() -> Duration {
+    use rustix::time::{ClockId, clock_gettime};
+    let boot = clock_gettime(ClockId::Boottime);
+    let active = clock_gettime(ClockId::Monotonic);
+    Duration::try_from(boot - active).unwrap_or_default()
+}
+
 impl Status {
+    fn slept_since_open(&self, now: Duration) -> bool {
+        now.saturating_sub(self.suspend_time) > Duration::from_millis(50)
+    }
+
+    fn after_sleep(mut self, now: Duration) -> Self {
+        // Tolerate small differences in sampling time. Never carry an old
+        // link's readiness across resume, even while a command is queued.
+        if (self.map || self.pbap || self.mns) && self.slept_since_open(now) {
+            self.map = false;
+            self.pbap = false;
+            self.mns = false;
+            self.gap = true;
+        }
+        self
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -59,9 +86,16 @@ impl Status {
 }
 pub enum Event {
     Observation {
+        live: bool,
         generation: u64,
         observation: Observation,
     },
+}
+
+pub fn valid_locator(locator: &str) -> bool {
+    locator
+        .parse::<Address>()
+        .is_ok_and(|addr| addr != Address::any() && addr.to_string().eq_ignore_ascii_case(locator))
 }
 
 pub fn valid_recipient(recipient: &str) -> bool {
@@ -101,7 +135,7 @@ impl Provider {
     }
 
     pub fn status(&self) -> Status {
-        *self.status.borrow()
+        self.status.borrow().after_sleep(suspend_time())
     }
 
     async fn request<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T> {
@@ -254,6 +288,9 @@ async fn run(
             Some(callback) = incoming.recv() => Work::Callback(callback),
             _ = poll.tick(), if link.is_some() => Work::Poll,
         };
+        if link.is_some() && !updates.borrow().after_sleep(suspend_time()).map {
+            offline(&mut link, &updates);
+        }
         match work {
             Work::Command(command) => match command {
                 None => break,
@@ -262,6 +299,8 @@ async fn run(
                     link.take();
                     updates.send_replace(Status {
                         generation,
+                        scope: Some(scope),
+                        suspend_time: suspend_time(),
                         gap: true,
                         ..Status::default()
                     });
@@ -274,12 +313,21 @@ async fn run(
                         updates.clone(),
                         &mut pending,
                     );
-                    let Ok(Ok(new)) = timeout(Duration::from_secs(90), opening).await else {
-                        offline(&mut link, &updates);
-                        let _ = tx.send(Err(Error));
-                        continue;
-                    };
-                    link = Some(new);
+                    // A successful handshake may have straddled suspend.
+                    // Never announce readiness or start a scan on that link.
+                    let opened = timeout(Duration::from_secs(90), opening).await;
+                    let resumed = updates.borrow().slept_since_open(suspend_time());
+                    match opened {
+                        Ok(Ok(new)) if !resumed => link = Some(new),
+                        _ => {
+                            if resumed {
+                                pending.take();
+                            }
+                            offline(&mut link, &updates);
+                            let _ = tx.send(Err(Error));
+                            continue;
+                        }
+                    }
                     updates.send_modify(|s| {
                         s.map = true;
                         s.scope = Some(scope)
@@ -294,6 +342,9 @@ async fn run(
                     let previous = *updates.borrow();
                     updates.send_replace(Status {
                         generation,
+                        // Cleanup may race a forbidden listing. Recovery needs
+                        // the denial until a new connection resets this scope.
+                        permission_required: previous.permission_required,
                         paired: previous.paired,
                         scope: previous.scope,
                         gap: previous.gap,
@@ -349,7 +400,10 @@ async fn run(
                     finish_scan(&updates, &active.lost, full, gap);
                     Ok(())
                 }
-                _ => {
+                failure => {
+                    if let Ok(Err(e)) = failure {
+                        transport::classify_access(&updates, e);
+                    }
                     offline(&mut link, &updates);
                     Err(Error)
                 }

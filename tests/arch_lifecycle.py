@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Exercise locally built split archives in an empty temporary pacman root."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+
+NAMES = {"tuxt-daemon", "tuxt-cli"}
+
+
+def pair_version(output):
+    rows = [line.split() for line in output.splitlines()]
+    if (len(rows) != 2 or any(len(row) != 2 for row in rows)
+            or {name for name, _ in rows} != NAMES or rows[0][1] != rows[1][1]):
+        raise ValueError("Expected one daemon and one CLI with identical package versions")
+    return rows[0][1]
+
+
+def require_upgrade(previous, current):
+    result = subprocess.check_output(["vercmp", previous, current], text=True, timeout=5)
+    if int(result) >= 0:
+        raise ValueError("The previous pair must be strictly older than the current pair")
+
+
+def verify_unit(directory, unit, daemon):
+    # Verify the installed command in the disposable root without starting a manager.
+    directory.mkdir(mode=0o700)
+    staged = directory / unit.name
+    contents = unit.read_text()
+    command = "ExecStart=/usr/bin/tuxtd"
+    assert contents.splitlines().count(command) == 1
+    staged.write_text(contents.replace(command, f"ExecStart={daemon}"))
+    env = dict(HOME=str(directory), XDG_RUNTIME_DIR=str(directory), PATH="/usr/bin:/bin",
+               SYSTEMD_UNIT_PATH=f"{directory}:/usr/lib/systemd/user")
+    subprocess.run(["systemd-analyze", "--user", "--generators=no", "--man=no", "verify", staged],
+                   check=True, env=env, cwd=directory, timeout=15)
+
+
+def check(packages, previous=None):
+    if os.getuid() == 0 or not __debug__:
+        raise SystemExit("Run unprivileged with Python assertions enabled")
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        for subdir in ("var/lib/pacman", "var/log", "etc", "hooks", "cache", "home"):
+            (root / subdir).mkdir(parents=True)
+        config = root / "pacman.conf"
+        config.write_text("[options]\nArchitecture = auto\nLocalFileSigLevel = Optional\n")
+        base = ["fakeroot", "pacman", "--root", directory, "--config", str(config),
+                "--dbpath", str(root / "var/lib/pacman"), "--logfile", str(root / "var/log/pacman.log"),
+                "--cachedir", str(root / "cache"), "--hookdir", str(root / "hooks")]
+        args = [*base, "--noconfirm", "--noscriptlet", "--nodeps", "--nodeps"]
+        link = root / "etc/systemd/user/default.target.wants/tuxtd.service"
+        unit = root / "usr/lib/systemd/user/tuxtd.service"
+        binaries = [root / "usr/bin" / name for name in ("tuxtd", "tuxt", "tuxt-setup")]
+
+        def query(*options):
+            return subprocess.check_output([*base, *options], cwd=root, text=True, timeout=30)
+
+        def install(files, version, enabled):
+            subprocess.run([*args, "-U", *files], check=True, cwd=root, timeout=60)
+            assert pair_version(query("-Q")) == version
+            assert all(path.is_file() and os.access(path, os.X_OK) for path in binaries)
+            assert unit.is_file() and link.is_symlink() == enabled
+
+        def service(action):
+            subprocess.run(["systemctl", "--root", directory, "--global", action, "tuxtd.service"],
+                           cwd=root, check=True, timeout=10)
+            assert link.is_symlink() == (action == "enable")
+
+        desktop = runpy.run_path(str(Path(__file__).with_name("desktop.py")))
+        histories = {}
+
+        def exercise(name, upgrade=None):
+            private = root / "home" / name
+            private.mkdir(mode=0o700)
+            db = desktop["test_desktop"](private, root / "usr/bin", upgrade=upgrade)
+            data = db.read_bytes()
+            assert data and not data.startswith(b"SQLite format 3")
+            histories[db] = data
+
+        current = pair_version(query("-Qp", *packages))
+        if previous:
+            older = pair_version(query("-Qp", *previous))
+            require_upgrade(older, current)
+            install(previous, older, False)
+            service("enable")
+            exercise("upgrade", lambda: install(packages, current, True))
+            print(f"Verified split package upgrade {older} -> {current}", flush=True)
+        else:
+            install(packages, current, False)
+            service("enable")
+        verify_unit(root / "verify", unit, root / "usr/bin/tuxtd")
+        exercise("current")
+        install(packages, current, True)
+        for db, data in histories.items():
+            assert db.read_bytes() == data
+        service("disable")
+        subprocess.run([*args, "-R", *sorted(NAMES)], check=True, cwd=root, timeout=60)
+        for db, data in histories.items():
+            assert db.read_bytes() == data
+        assert all(not path.exists() for path in [*binaries, unit])
+        assert not link.is_symlink()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("packages", nargs=2, type=Path, metavar="CURRENT")
+    parser.add_argument("--previous", nargs=2, type=Path, metavar="OLDER")
+    options = parser.parse_args()
+    check([p.resolve(strict=True) for p in options.packages],
+          [p.resolve(strict=True) for p in options.previous or []])
+    print("Disposable Arch package lifecycle passed")

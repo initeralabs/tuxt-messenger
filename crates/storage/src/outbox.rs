@@ -16,6 +16,7 @@ pub struct SendRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendStatus {
     Pending,
+    Queued,
     Submitting,
     Accepted,
     Failed,
@@ -26,6 +27,7 @@ pub enum SendStatus {
 impl SendStatus {
     pub(super) fn parse(s: &str) -> rusqlite::Result<Self> {
         match s {
+            "queued" => Ok(Self::Queued),
             "pending" => Ok(Self::Pending),
             "submitting" => Ok(Self::Submitting),
             "accepted" => Ok(Self::Accepted),
@@ -43,16 +45,17 @@ pub struct Receipt {
     pub status: SendStatus,
 }
 
-fn lookup(db: &Connection, request: &SendRequest) -> Result<Option<Receipt>> {
+fn lookup(db: &Connection, request: &SendRequest, delayed: bool) -> Result<Option<Receipt>> {
     require_route(db, request.scope)?;
     let result = db
         .query_row(
-            "SELECT message_id,status,scope=? AND recipient=? AND body=? FROM outbox
+            "SELECT message_id,status,scope=? AND recipient=? AND body=? AND delayed=? FROM outbox
          WHERE caller=? AND request_id=?",
             params![
                 scope_key(request.scope),
                 request.recipient,
                 request.body,
+                delayed,
                 request.caller,
                 request.request_id
             ],
@@ -110,15 +113,46 @@ impl Store {
         .await
     }
 
+    /// Read-only reconciliation after losing a response. No payload or
+    /// information about requests on a different route leaves the database.
+    pub async fn submission_receipt(
+        &self,
+        scope: Scope,
+        caller: String,
+        request_id: String,
+    ) -> Result<Option<(Receipt, bool)>> {
+        self.call(move |db| {
+            require_route(db, scope)?;
+            Ok(db.query_row(
+                "SELECT message_id,status,status='queued' AND revision<>(SELECT revision FROM selection)
+                 FROM outbox WHERE scope=? AND caller=? AND request_id=?",
+                params![scope_key(scope), caller, request_id],
+                |r| Ok((Receipt {
+                    id: MessageId(Uuid::from_bytes(r.get(0)?)),
+                    status: SendStatus::parse(&r.get::<_, String>(1)?)?,
+                }, r.get(2)?)),
+            ).optional()?)
+        }).await
+    }
+
     /// Resolve an existing request even while the provider is unavailable.
     pub async fn replay(&self, request: SendRequest) -> Result<Option<Receipt>> {
-        self.call(move |db| lookup(db, &request)).await
+        self.call(move |db| lookup(db, &request, false)).await
     }
 
     /// Only a newly created request may proceed to a dispatch claim.
     pub async fn prepare(&self, request: SendRequest) -> Result<(Receipt, bool)> {
+        self.admit(request, false).await
+    }
+
+    /// Only this path records explicit consent to submit after reconnect.
+    pub async fn enqueue(&self, request: SendRequest) -> Result<(Receipt, bool)> {
+        self.admit(request, true).await
+    }
+
+    async fn admit(&self, request: SendRequest, delayed: bool) -> Result<(Receipt, bool)> {
         self.mutate_outbox(move |tx| {
-            if let Some(receipt) = lookup(tx, &request)? {
+            if let Some(receipt) = lookup(tx, &request, delayed)? {
                 return Ok(((receipt, false), None));
             }
             if !individual_address(&request.recipient)
@@ -138,22 +172,23 @@ impl Store {
             tx.execute("INSERT INTO messages(id) VALUES (?)", [id.0.as_bytes()])?;
             tx.execute(
                 "INSERT INTO outbox(
-                 message_id,scope,caller,request_id,recipient,body,observed_ms,status,revision)
-                VALUES (?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),'pending',(SELECT revision FROM selection))",
+                 message_id,scope,caller,request_id,recipient,body,observed_ms,status,revision,delayed)
+                VALUES (?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?,(SELECT revision FROM selection),?)",
                 params![
                     id.0.as_bytes(),
                     scope_key(request.scope),
                     request.caller,
                     request.request_id,
                     request.recipient,
-                    request.body
+                    request.body,
+                    if delayed {"queued"} else {"pending"}, delayed
                 ],
             )?;
             Ok((
                 (
                     Receipt {
                         id,
-                        status: SendStatus::Pending,
+                        status: if delayed {SendStatus::Queued} else {SendStatus::Pending},
                     },
                     true,
                 ),
@@ -163,15 +198,53 @@ impl Store {
         .await
     }
 
+    /// Candidates are immutable but cancellable. Only a successful
+    /// claim_queued after rechecking policy and connectivity permits I/O.
+    pub async fn queued(&self, scope: Scope) -> Result<Vec<(MessageId, SendRequest)>> {
+        self.call(move |db| {
+            require_route(db, scope)?;
+            let mut stmt = db.prepare(
+                "SELECT message_id,caller,request_id,recipient,body
+                FROM outbox JOIN route USING(scope)
+                WHERE scope=? AND status='queued' AND paused=0
+                AND revision=(SELECT revision FROM selection) ORDER BY outbox.rowid LIMIT 16",
+            )?;
+            Ok(stmt
+                .query_map([scope_key(scope)], |r| {
+                    Ok((
+                        MessageId(Uuid::from_bytes(r.get(0)?)),
+                        SendRequest {
+                            caller: r.get(1)?,
+                            request_id: r.get(2)?,
+                            scope,
+                            recipient: r.get(3)?,
+                            body: r.get(4)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub async fn claim_queued(&self, id: MessageId, scope: Scope) -> Result<bool> {
+        self.claim_from(id, scope, "queued").await
+    }
+
     /// Only a true result authorizes one attempt against this route.
     pub async fn claim(&self, id: MessageId, scope: Scope) -> Result<bool> {
+        self.claim_from(id, scope, "pending").await
+    }
+
+    async fn claim_from(&self, id: MessageId, scope: Scope, from: &'static str) -> Result<bool> {
         self.mutate_outbox(move |tx| {
             require_route(tx, scope)?;
             let claimed = tx.execute(
                 "UPDATE outbox SET status='submitting'
-                WHERE message_id=? AND scope=? AND status='pending'
-                AND revision=(SELECT revision FROM selection)",
-                params![id.0.as_bytes(), scope_key(scope)],
+                WHERE message_id=? AND scope=? AND status=?
+                AND revision=(SELECT revision FROM selection)
+                AND scope IN (SELECT scope FROM route WHERE paused=0)",
+                params![id.0.as_bytes(), scope_key(scope), from],
             )? == 1;
             Ok((claimed, claimed.then_some(id)))
         })
@@ -209,9 +282,10 @@ impl Store {
     ) -> Result<Receipt> {
         self.mutate_outbox(move |tx| {
             if tx.execute(
-                "UPDATE outbox SET status=? WHERE message_id=? AND status=?
+                "UPDATE outbox SET status=? WHERE message_id=?2
+                AND (status=?3 OR (?4 AND status='queued'))
                 AND scope=(SELECT scope FROM selection)
-                AND (? OR revision=(SELECT revision FROM selection))",
+                AND (?4 OR revision=(SELECT revision FROM selection))",
                 // Only explicit cancellation can act on an intent held across a switch.
                 params![to, id.0.as_bytes(), from, status == SendStatus::Cancelled],
             )? != 1

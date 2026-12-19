@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! One bounded queue and one blocking thread per open store.
+mod drafts;
 mod history;
 mod open;
 mod outbox;
 mod records;
 
-pub use history::{Contact, Route, Row, Snapshot};
+pub use drafts::Draft;
+pub use history::{Contact, Registry, Route, Row, Snapshot};
 pub use outbox::{Receipt, SendRequest, SendStatus};
 
 use rusqlite::Connection;
@@ -101,13 +103,18 @@ impl Store {
     }
 
     pub async fn apply(&self, observation: Observation) -> Result<MessageId> {
+        Ok(self.apply_new(observation).await?.0)
+    }
+
+    /// True only after committing a newly allocated incoming message.
+    pub async fn apply_new(&self, observation: Observation) -> Result<(MessageId, bool)> {
         let events = self.events.clone();
         self.call(move |db| {
-            let (id, changed) = records::apply(db, observation)?;
+            let (id, changed, inserted) = records::apply(db, observation)?;
             if changed {
                 let _ = events.send(());
             }
-            Ok(id)
+            Ok((id, inserted))
         })
         .await
     }

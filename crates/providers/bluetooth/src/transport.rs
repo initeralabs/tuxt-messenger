@@ -80,7 +80,12 @@ async fn register(session: &bluer::Session) -> Result<ProfileHandle> {
     session.register_profile(p).await.map_err(|_| Error)
 }
 
-async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> Result<()> {
+async fn pair_or_reuse(
+    session: &bluer::Session,
+    phone: Address,
+    pair: bool,
+    status: &watch::Sender<Status>,
+) -> Result<()> {
     let adapter = session.default_adapter().await.map_err(|_| Error)?;
     if !adapter.is_powered().await.map_err(|_| Error)? {
         return Err(Error);
@@ -88,6 +93,7 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
     let device = adapter.device(phone).map_err(|_| Error)?;
     if device.is_paired().await.unwrap_or(false) {
         return if device.is_blocked().await.map_err(|_| Error)? {
+            status.send_modify(|s| s.permission_required = true);
             Err(Error)
         } else {
             Ok(())
@@ -101,6 +107,7 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
     while let Some(event) = discovery.next().await {
         if matches!(event,AdapterEvent::DeviceAdded(addr) if addr==phone) {
             if device.is_blocked().await.map_err(|_| Error)? {
+                status.send_modify(|s| s.permission_required = true);
                 return Err(Error);
             }
             if !device.is_paired().await.map_err(|_| Error)? {
@@ -113,6 +120,31 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
         }
     }
     Err(Error)
+}
+
+pub(super) fn classify_access(status: &watch::Sender<Status>, error: tuxt_map::Error) -> Error {
+    use tuxt_obex::Error::Refused;
+    if matches!(
+        error,
+        tuxt_map::Error::Obex(Refused(0xc1 | 0xc3))
+            | tuxt_map::Error::Navigation(_, Refused(0xc1 | 0xc3))
+    ) {
+        status.send_modify(|s| s.permission_required = true);
+    }
+    Error
+}
+
+// Keep the advertisement alive after a failed pairing or MAP handshake,
+// but never reuse it on retry. BlueZ may have restarted without closing
+// the local request stream. Release the fixed channel before registering.
+pub(super) async fn renew_profile<S, P>(
+    pending: &mut Option<P>,
+    register: impl Future<Output = Result<(S, P)>>,
+) -> Result<S> {
+    pending.take();
+    let (session, profile) = register.await?;
+    *pending = Some(profile);
+    Ok(session)
 }
 
 pub(super) async fn connect(
@@ -128,13 +160,13 @@ pub(super) async fn connect(
     if phone == Address::any() || !phone.to_string().eq_ignore_ascii_case(&locator) {
         return Err(Error);
     }
-    let session = bluer::Session::new().await.map_err(|_| Error)?;
-    // Permission can be denied before MAP connects. Keep MNS advertised
-    // while the user enables notifications and explicitly reconnects.
-    if pending.is_none() {
-        *pending = Some(register(&session).await?);
-    }
-    pair_or_reuse(&session, phone, pair).await?;
+    let session = renew_profile(pending, async {
+        let session = bluer::Session::new().await.map_err(|_| Error)?;
+        let profile = register(&session).await?;
+        Ok((session, profile))
+    })
+    .await?;
+    pair_or_reuse(&session, phone, pair, &status).await?;
     status.send_modify(|s| s.paired = true);
     let mut client = Client::connect(
         open_secure(phone, Uuid16::MAP).await.map_err(|_| Error)?,
@@ -142,14 +174,14 @@ pub(super) async fn connect(
         Mailbox::Inbox,
     )
     .await
-    .map_err(|_| Error)?;
+    .map_err(|e| classify_access(&status, e))?;
     let lost = Arc::new(AtomicBool::new(false));
     let listener = tokio::spawn(listen(
         pending.take().ok_or(Error)?,
         phone,
         generation,
         events,
-        status,
+        status.clone(),
         lost.clone(),
     ));
     // The guard also aborts the listener if notification registration times out.
@@ -161,7 +193,10 @@ pub(super) async fn connect(
         listener,
         lost,
     };
-    client.notifications(true).await.map_err(|_| Error)?;
+    client
+        .notifications(true)
+        .await
+        .map_err(|e| classify_access(&status, e))?;
     link.client = Some(client);
     Ok(link)
 }

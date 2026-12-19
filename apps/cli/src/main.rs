@@ -12,15 +12,25 @@ use tuxt_client::{Client, Error, Method, default_socket};
 use uuid::Uuid;
 
 const HELP: &str = "Usage: tuxt COMMAND [--json]
-  setup | unlock | status | connect | disconnect
-  pair                   read a device locator from stdin
+  setup | unlock | status | connect (resume) | disconnect (pause)
+  devices                list saved device IDs and selection revision
+  pair | save-device     read a device locator from stdin
+  select-device --revision N   read a saved device ID from stdin
   contacts [--refresh]   read cached contacts or request a refresh
   conversations | messages [--address] | search
                          read address or search query from stdin
   request-id             generate an ID before an authorized send
   send --stdin           read JSON with client_request_id, recipient and text
+                         include revision for multiple devices
+  queue --stdin          use send JSON with revision and consent set to true
+  draft --revision N     read recipient from stdin
+  update-draft --stdin   JSON with recipient, revision, draft_revision, text
+                         set text to null to delete
+  outbox --revision N [--offset COUNT --sequence SEQ]
+                         review pending, queued, submitting and unknown items
+  receipt --revision N   inspect a request ID from stdin without sending
   cancel                 read a local message ID from stdin
-  watch [--after SEQ]    replay changes, then follow commits
+  watch [--after SEQ [--revision N]]   replay changes, then follow commits
 All results except help are JSON. End private stdin input with EOF.
 A failed response does not imply that a message was not sent.";
 
@@ -32,6 +42,33 @@ struct Direct {
     client_request_id: Uuid,
     recipient: String,
     text: String,
+    #[serde(default, deserialize_with = "revision_field")]
+    revision: Option<i64>,
+    #[serde(default, deserialize_with = "consent_field")]
+    consent: Option<bool>,
+}
+
+fn consent_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    recipient: String,
+    revision: i64,
+    draft_revision: i64,
+    #[serde(deserialize_with = "Option::deserialize")]
+    text: Option<String>,
+}
+
+// Absence requests legacy single-phone behavior. Null must never downgrade.
+fn revision_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(d).map(Some)
+}
+
+fn counter(s: &str) -> Result<i64, Error> {
+    s.parse().ok().filter(|n| *n >= 0).ok_or(Error::Invalid)
 }
 
 fn input(reader: impl Read) -> Result<String, Error> {
@@ -60,13 +97,36 @@ fn line(reader: impl Read) -> Result<String, Error> {
     Ok(s)
 }
 
+fn object<T: serde::de::DeserializeOwned>(reader: impl Read) -> Result<T, Error> {
+    // Positional arrays must never substitute for explicit private fields.
+    let data = input(reader)?;
+    if !data.trim_start().starts_with('{') {
+        return Err(Error::Invalid);
+    }
+    serde_json::from_str(&data).map_err(|_| Error::Invalid)
+}
+
 fn method(args: &[&str], reader: impl Read) -> Result<Method, Error> {
     Ok(match args {
         ["setup"] => Method::Setup,
         ["unlock"] => Method::Unlock,
         ["status"] => Method::Status,
-        ["connect"] => Method::Connect,
-        ["disconnect"] => Method::Disconnect,
+        ["devices"] => Method::Devices,
+        ["save-device"] => Method::SaveDevice {
+            locator: line(reader)?,
+        },
+        ["select-device", "--revision", n] => {
+            let device = Uuid::parse_str(&line(reader)?).map_err(|_| Error::Invalid)?;
+            if device.is_nil() {
+                return Err(Error::Invalid);
+            }
+            Method::SelectDevice {
+                device_id: device.to_string(),
+                revision: counter(n)?,
+            }
+        }
+        ["connect" | "resume"] => Method::Connect,
+        ["disconnect" | "pause"] => Method::Disconnect,
         ["pair"] => Method::Pair {
             locator: line(reader)?,
         },
@@ -84,18 +144,35 @@ fn method(args: &[&str], reader: impl Read) -> Result<Method, Error> {
             }
             Method::Search { query }
         }
-        ["send", "--stdin"] => {
-            // serde also accepts positional arrays for structs. Private input
-            // must name the destination and body explicitly.
-            let data = input(reader)?;
-            if !data.trim_start().starts_with('{') {
+        ["draft", "--revision", n] => Method::Draft {
+            recipient: line(reader)?,
+            revision: counter(n)?,
+        },
+        ["update-draft", "--stdin"] => {
+            let Edit {
+                recipient,
+                revision,
+                draft_revision,
+                text,
+            } = object(reader)?;
+            if revision < 0 || draft_revision < 0 || recipient.trim().is_empty() {
                 return Err(Error::Invalid);
             }
+            Method::UpdateDraft {
+                recipient,
+                revision,
+                draft_revision,
+                text,
+            }
+        }
+        [command @ ("send" | "queue"), "--stdin"] => {
             let Direct {
                 client_request_id,
                 recipient,
                 text,
-            } = serde_json::from_str(&data).map_err(|_| Error::Invalid)?;
+                revision,
+                consent,
+            } = object(reader)?;
             if client_request_id.is_nil()
                 || recipient.is_empty()
                 || recipient.trim() != recipient
@@ -107,20 +184,61 @@ fn method(args: &[&str], reader: impl Read) -> Result<Method, Error> {
             if recipient.len() > 254 || text.len() >= 32 * 1024 {
                 return Err(Error::TooLarge);
             }
-            Method::Send {
-                recipient,
-                text,
-                request_id: client_request_id.to_string(),
+            let request_id = client_request_id.to_string();
+            match (*command, revision, consent) {
+                ("queue", Some(revision), Some(true)) if revision >= 0 => Method::Queue {
+                    recipient,
+                    text,
+                    request_id,
+                    revision,
+                    consent: true,
+                },
+                ("send", Some(revision), None) if revision >= 0 => Method::SendScoped {
+                    recipient,
+                    text,
+                    request_id,
+                    revision,
+                },
+                ("send", None, None) => Method::Send {
+                    recipient,
+                    text,
+                    request_id,
+                },
+                _ => return Err(Error::Invalid),
             }
         }
+        ["outbox", "--revision", n] => Method::Outbox {
+            revision: counter(n)?,
+            offset: 0,
+            sequence: None,
+        },
+        [
+            "outbox",
+            "--revision",
+            n,
+            "--offset",
+            offset,
+            "--sequence",
+            seq,
+        ] => Method::Outbox {
+            revision: counter(n)?,
+            offset: counter(offset)?,
+            sequence: Some(counter(seq)?),
+        },
+        ["receipt", "--revision", n] => Method::Receipt {
+            request_id: line(reader)?,
+            revision: counter(n)?,
+        },
         ["cancel"] => Method::Cancel {
             message_id: Uuid::parse_str(&line(reader)?)
                 .map_err(|_| Error::Invalid)?
                 .to_string(),
         },
         ["watch"] => Method::Watch { after: 0 },
-        ["watch", "--after", s] => Method::Watch {
-            after: s.parse().ok().filter(|n| *n >= 0).ok_or(Error::Invalid)?,
+        ["watch", "--after", s] => Method::Watch { after: counter(s)? },
+        ["watch", "--after", s, "--revision", n] => Method::WatchScoped {
+            after: counter(s)?,
+            revision: counter(n)?,
         },
         _ => return Err(Error::Invalid),
     })
@@ -147,9 +265,19 @@ async fn run(sending: &mut bool) -> Result<(), Error> {
     }
     let request = method(args, io::stdin().lock())?;
     let mut client = Client::connect(default_socket()?).await?;
-    if let Method::Watch { mut after } = request {
+    let cursor = match request {
+        Method::Watch { after } => Some((after, None)),
+        Method::WatchScoped { after, revision } => Some((after, Some(revision))),
+        _ => None,
+    };
+    if let Some((mut after, revision)) = cursor {
         loop {
-            let event = client.call(Method::Watch { after }).await?;
+            let event = client
+                .call(match revision {
+                    Some(revision) => Method::WatchScoped { after, revision },
+                    None => Method::Watch { after },
+                })
+                .await?;
             if event.is_null() {
                 continue;
             }
@@ -160,7 +288,10 @@ async fn run(sending: &mut bool) -> Result<(), Error> {
             output(event)?;
         }
     }
-    *sending = matches!(request, Method::Send { .. });
+    *sending = matches!(
+        request,
+        Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
+    );
     output(client.call(request).await?)
 }
 
@@ -239,5 +370,46 @@ mod tests {
             method(&["search"], io::repeat(b'x')),
             Err(Error::TooLarge)
         ));
+    }
+
+    #[test]
+    fn queue_requires_revision_and_explicit_consent() {
+        let id = Uuid::now_v7();
+        let mut data = json!({"recipient":id,"text":id,"client_request_id":id});
+        let parse = |command: &str, data: &Value| {
+            method(&[command, "--stdin"], data.to_string().as_bytes())
+        };
+        assert!(parse("queue", &data).is_err());
+        data["revision"] = Value::Null;
+        assert!(parse("send", &data).is_err());
+        data["revision"] = json!(2);
+        assert!(matches!(
+            parse("send", &data),
+            Ok(Method::SendScoped { revision: 2, .. })
+        ));
+        assert!(parse("queue", &data).is_err());
+        data["consent"] = json!(false);
+        assert!(parse("queue", &data).is_err());
+        data["consent"] = json!(true);
+        assert!(parse("send", &data).is_err());
+        assert!(matches!(
+            parse("queue", &data),
+            Ok(Method::Queue {
+                revision: 2,
+                consent: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn select_requires_valid_revision_and_device() {
+        let id = Uuid::now_v7().to_string();
+        assert!(matches!(
+            method(&["select-device", "--revision", "4"], id.as_bytes()),
+            Ok(Method::SelectDevice { revision: 4, .. })
+        ));
+        assert!(method(&["select-device", "--revision", "-1"], id.as_bytes()).is_err());
+        assert!(method(&["select-device"], id.as_bytes()).is_err());
     }
 }

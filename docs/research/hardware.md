@@ -14,6 +14,31 @@ Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. 
 4. Repeat while locked and after disconnecting and reconnecting. Send from the iPhone while connected and while disconnected. Record what was missed, duplicated or subsequently retrieved.
 5. Repeat with contact sharing off and on. Test BLE separately. Disable Linux IP networking for the default-path check while leaving the phone's normal connectivity available.
 
+## M3 CLI preview · validation pending
+
+No M3 hardware results are available. Earlier runs do not establish M3
+compatibility. Use a private terminal and dedicated test accounts and
+phones only after the maintainer authorizes a live session. Confirm the
+selected test phone locally before connecting. Start with empty queues
+on both devices. Check for held intents and outstanding unknown outcomes
+before resuming a route. Use the [scoped outbox](../development/cli.md)
+and check every page while paused. Isolate the test login from other
+clients. Never start a daemon on an existing unpaused personal store. Do not reuse the M2 send helpers for this matrix.
+
+| Scenario | Offline evidence | Live evidence needed |
+| --- | --- | --- |
+| Two saved phones | Synthetic SQLCipher scopes, stale watches and held queues | Verify profile teardown, private history and no cross-phone dispatch |
+| Link recovery | Injected failures, scoped denial and suspend clock tests | Suspend, adapter loss, BlueZ restart, phone restart and sharing revocation |
+| SMS, iMessage and RCS | Counted synthetic submissions and interrupted claims | Confirm each actual route and fallback independently at recipient |
+| Groups and previews | Read-only SDK checks and isolated notification payloads | Observe group evidence and lock behavior with consent |
+| Arch login | Disposable package root and isolated desktop | Verify login startup, pause, upgrade, opt-out and retained history |
+
+Obtain separate explicit approval **before each** real send, manual reply,
+retry or queue entry that could dispatch. Stop on uncertainty. Never use
+a new request to probe delivery. Report only aggregate counts, pass or
+fail and sanitized limitations. Keep raw records and device details out
+of chat and the repository.
+
 ## M2 validation · 2026-12-19 UTC
 
 One existing bond, uncommitted workspace based on `efff49d`. These results

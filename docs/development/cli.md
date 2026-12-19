@@ -1,9 +1,11 @@
-# M2 · Local client and CLI
+# Local client and CLI
+
+See [M3 device, draft, queue and cursor commands](m3-checkpoints.md#operator-contract).
 
 Build the sibling executables with `cargo build --locked -p tuxtd -p tuxt-cli`.
 Start `tuxtd` in the user's private desktop session. The CLI checks the private
 runtime directory and socket permissions, verifies the server UID and negotiates
-API version 1. There is no TCP endpoint. The [SDK](../../crates/client/src/lib.rs)
+API version 2. There is no TCP endpoint. The [SDK](../../crates/client/src/lib.rs)
 contains no Bluetooth or database code.
 
 ## Private operation
@@ -31,16 +33,36 @@ it into a shell command. Single-line input may end in LF or CRLF.
 | `tuxt watch --after SEQ` | Follow changes after a snapshot sequence. Omitting `--after SEQ` starts at zero |
 | `tuxt request-id` | Generate a local UUID to keep privately before submitting |
 | `tuxt send --stdin` | Read one direct request as a JSON object |
+| `tuxt outbox --revision N` | Review pending, queued, submitting and unknown items on the selected phone |
+| `tuxt receipt --revision N` | Read a private request UUID on stdin. Inspect its saved outcome without submitting anything |
 | `tuxt cancel` | Read a local message UUID on stdin and attempt cancellation before dispatch |
 
 A send requires fresh explicit authorization for one verified individual.
-The input object has exactly three string fields. Use `client_request_id`
+The input object has three string fields and requires the integer selection revision for multiple phones. Use `client_request_id`
 for the generated UUID, `recipient` for the exact direct destination and
 `text` for the body. The CLI limits input to 256 KiB, the destination to
 254 bytes and text to fewer than 32 KiB. Protocol limits may be smaller.
-No display-name, group, fallback or queued destination is supported.
+Only explicit direct destinations are supported. Delayed submission requires the separate queue command.
 
-Keep the request ID for reconciliation. Identical replay uses the same request
+Before resuming a route, confirm the phone and revision in `tuxt devices`.
+Review `tuxt outbox --revision N` privately. It includes held items and
+excludes terminal successes, failures and cancellations. While `truncated`
+is true, add the number of rows returned to the running offset and use
+`tuxt outbox --revision N --offset COUNT --sequence SEQ` with the original
+sequence. On `expired`, verify the phone again and restart from page one.
+This read-only snapshot cannot prevent another client from adding work
+after the check. Stop other senders before controlled validation.
+
+Keep the request ID for reconciliation. After a lost response, verify the
+selected phone with `tuxt devices` and supply its current revision to
+`tuxt receipt --revision N`. The read-only `messages.receipt` call returns
+the local message ID, status, selection revision and whether a queued item
+is held after switching. It works while disconnected. An absent request
+and a request on another phone both return `not_found`. An in-flight
+admission can still commit after a lookup. Missing or uncertain results
+never authorize another submission.
+
+Identical replay uses the same request
 ID, recipient and text. Reusing the ID with different fields conflicts. A lost
 response leaves submission uncertain. Inspect cached history before deciding
 whether to take further action. Never automatically retry. A new request ID
@@ -57,23 +79,26 @@ without advancing the cursor. `system.hello` takes a numeric `version` before ot
 Method names and parameter shapes are defined in `tuxt_client::Method`.
 A typed fault has a numeric code and a stable snake-case message.
 
-For a consistent view, start with a snapshot, keep its sequence and call
-`events.next` with `after` set to that sequence. Each long poll returns one
+For a consistent view, start with a snapshot, keep its revision and sequence and call
+`events.next_scoped` with that revision and `after` set to the sequence. Each long poll returns one
 committed invalidation or null on idle timeout. Reload the affected view and
 advance the cursor only after handling the change. On `expired`, obtain a new
 snapshot. On authorization loss stop reading. The CLI emits one JSON object per
 event and exits on errors. It does not persist cursors.
 
-The daemon restricts production connections to the sibling CLI executable.
+The sibling CLI is the default and sole sender.
 Client-side checks complement daemon authorization. A matching UID cannot
-isolate applications from hostile same-user code. Keep third-party integrations
-disabled pending a grant design.
+isolate applications from hostile same-user code. Review the [optional read-only grant](m3-checkpoints.md#desktop-and-access).
 
 Run `cargo test --locked -p tuxt-client -p tuxt-cli` for synthetic negotiation,
 framing, fault and private-input tests. These tests use memory streams and
 exercise neither the system session nor real devices.
 
-## Private single-submission check
+## Historical M2 single-submission check
+
+Do not use this procedure for M3 validation. It predates automatic
+reconnection and the queue. See the [M3 test plan](../research/hardware.md)
+for the current authorization boundary.
 
 For the maintainer's local checkout, use the executable
 [operator script](../../tools/m2-send-check.bash) from a private terminal

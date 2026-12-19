@@ -106,7 +106,7 @@ pub(super) fn open(dir: &Path, mode: Mode, source: impl KeySource) -> Result<Con
         initialize(dir, &path, &key, FIRST)?;
     }
     let mut db = keyed(&path, &key)?;
-    upgrade(&mut db, include_str!("003.sql"))?;
+    upgrade(&mut db, include_str!("004.sql"))?;
     Ok(db)
 }
 
@@ -114,20 +114,35 @@ pub(super) fn upgrade(db: &mut Connection, migration: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let app: i32 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if app != APPLICATION || !(1..=3).contains(&version) {
+    if app != APPLICATION || !(1..=4).contains(&version) {
         return Err(Error::Schema);
     }
     if version == 1 {
         tx.execute_batch(include_str!("002.sql"))?;
     }
     if version < 3 {
-        tx.execute_batch(migration)?;
-        tx.pragma_update(None, "user_version", 3)?;
+        tx.execute_batch(include_str!("003.sql"))?;
     }
+    if version < 4 {
+        tx.execute_batch(migration)?;
+        tx.pragma_update(None, "user_version", 4)?;
+    }
+    // Early schema-4 previews also stored unclassified address lists.
+    // Repair metadata in the same transaction, including frozen conflicts.
+    // Do not rewrite original addresses, clear prior flags or emit alerts.
+    tx.execute(
+        "UPDATE evidence SET suspected_group=1 WHERE suspected_group=0 AND
+        (instr(sender, ',') OR instr(sender, ';')
+         OR instr(alternate_sender, ',') OR instr(alternate_sender, ';'))",
+        [],
+    )?;
     crate::outbox::recover(&tx)?;
     // Resolve the view and its dependencies before publishing the upgrade.
-    tx.prepare("SELECT scope,message_id,address,body,observed_ms,ambiguous,outbound FROM history")?;
-    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? != 3
+    tx.prepare("SELECT scope,message_id,address,body,observed_ms,ambiguous,outbound,suspected_group FROM history")?;
+    tx.prepare("SELECT scope,recipient,body,revision FROM drafts")?;
+    tx.prepare("SELECT scope,paused FROM route")?;
+    tx.prepare("SELECT delayed FROM outbox")?;
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? != 4
         || tx.prepare("PRAGMA foreign_key_check")?.exists([])?
         || !tx
             .prepare("SELECT revision,replay_floor FROM selection WHERE singleton=1")?
@@ -187,7 +202,7 @@ mod tests {
         )
         .unwrap();
         let change = crate::records::next_change(&db, 0).unwrap();
-        let migration = include_str!("003.sql");
+        let migration = include_str!("004.sql");
         let invalid = format!("{migration} CREATE TABLE messages(id);");
         assert!(upgrade(&mut db, &invalid).is_err());
         drop(db);

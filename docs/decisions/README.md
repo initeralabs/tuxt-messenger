@@ -17,7 +17,7 @@ Accepted during initial design on 2026-12-18. These decisions constrain the firs
 | 009 | Multiple configured phones, one active | Keep storage and pending actions scoped to the selected phone. Defer concurrent radios and routing. |
 | 010 | Explicit delayed send and conservative group behavior | No silent retries after uncertain outcomes. Detected groups stay read-only until addressing and delivery are proven. |
 | 011 | Arch and Omarchy first, modular packages and metapackage | CLI precedes GUI, then TUI. Support integrated and existing pairing. Background login service defaults on after setup with opt-out. |
-| 012 | Classic adaptive layout with manual collapse | System fonts, configurable shortcuts, Vim option, live Omarchy palettes and penguin speech-bubble mark. Compare GTK4 and Iced before committing. |
+| 012 | Classic adaptive layout with manual collapse | System fonts, configurable shortcuts, Vim option, live Omarchy palettes and penguin speech-bubble mark. Review the [GTK4 and Iced evaluation](toolkit-preview.md) before committing. |
 | 013 | Initial permissive licensing proposal (superseded by 014) | Allowed closed distribution of changes to Tuxt itself. |
 | 014 | [MPL-2.0](../../LICENSE) without a CLA | Keep distributed improvements to covered files available to recipients while allowing commercial extensions in separate files. The same terms apply to maintainers and other users. This replaces 013 before the first release. |
 

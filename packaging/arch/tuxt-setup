@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+set -eu
+case "$#:$*" in
+    0:) autostart=enable ;;
+    1:--no-autostart) autostart=disable ;;
+    *) echo 'Usage: tuxt-setup [--no-autostart]' >&2; exit 2 ;;
+esac
+if [[ $autostart == enable ]]; then
+    echo 'After successful setup Tuxt will start at login. Use --no-autostart to opt out.' >&2
+fi
+systemctl --user start tuxtd.service
+# Type=exec can return before the socket exists. Poll status only.
+if ! timeout -k 1s 10s bash -c 'until tuxt status >/dev/null 2>&1; do sleep 0.1; done'; then
+    echo 'Tuxt service is unavailable. Check the user service before setup.' >&2
+    exit 1
+fi
+tuxt setup
+exec systemctl --user "$autostart" tuxtd.service

@@ -68,6 +68,7 @@ fn observation() -> Observation {
         external_id: Uuid::now_v7().as_bytes().to_vec(),
         checkpoint: 1,
         evidence: Evidence {
+            suspected_group: false,
             body: token(),
             sender: Some(token()),
             alternate_sender: None,
@@ -155,10 +156,15 @@ async fn canonical_provider_ids_only_match_in_one_scope() {
                 .unwrap();
             input.external_id = canonical(format!("{:x}", u64::MAX));
         } else {
+            // Exercise all four identity dimensions below the device
+            // registry, whose public selector requires a unique device.
             store
-                .save_route(Route {
-                    scope: variant,
-                    locator: token(),
+                .call(move |db| {
+                    db.execute(
+                        "INSERT INTO route(scope,locator) VALUES (?,?)",
+                        rusqlite::params![records::scope_key(variant), token()],
+                    )?;
+                    Ok(())
                 })
                 .await
                 .unwrap();
@@ -436,7 +442,8 @@ async fn interrupt_migration() -> ! {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
         tx.execute_batch(include_str!("003.sql")).unwrap();
-        tx.pragma_update(None, "user_version", 3).unwrap();
+        tx.execute_batch(include_str!("004.sql")).unwrap();
+        tx.pragma_update(None, "user_version", 4).unwrap();
         outbox::recover(&tx).unwrap();
         tx.cache_flush().unwrap();
         std::process::exit(73)
@@ -477,7 +484,7 @@ async fn interrupt_migration() -> ! {
         .call(|db| {
             db.execute_batch(
                 "PRAGMA journal_mode=DELETE;
-            BEGIN IMMEDIATE; DROP TABLE evidence; PRAGMA user_version=4;",
+            BEGIN IMMEDIATE; DROP TABLE evidence; PRAGMA user_version=5;",
             )?;
             db.cache_flush()?;
             Ok(())
@@ -495,7 +502,7 @@ async fn unknown_schema_is_left_in_place() {
     let store = start(&dir, Mode::Create, &bytes).await;
     store
         .call(|db| {
-            db.pragma_update(None, "user_version", 4)?;
+            db.pragma_update(None, "user_version", 5)?;
             Ok(())
         })
         .await

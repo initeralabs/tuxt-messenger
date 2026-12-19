@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+mod notifications;
+mod recovery;
 
+mod devices;
+pub(crate) use devices::Session;
+use devices::new_route;
 use std::{
     path::PathBuf,
     sync::{
@@ -65,9 +70,27 @@ impl Service {
     }
 
     pub async fn open(&self, mode: Mode, interactive: bool) -> Result<(), Error> {
+        self.open_session(mode, interactive, None).await
+    }
+
+    async fn open_session(
+        &self,
+        mode: Mode,
+        interactive: bool,
+        mut session: Option<&mut Session>,
+    ) -> Result<(), Error> {
         let mut history = self.history.write().await;
         if history.is_some() && mode == Mode::Create {
             return Err(Error::Conflict);
+        }
+        // A stale unlock must not tear down another phone's live session.
+        if let Some((store, tag)) = history.as_ref()
+            && let Some(session) = session.as_deref_mut()
+            && self.check(tag).await.is_ok()
+        {
+            let registry = store.registry().await.map_err(storage)?;
+            session.validate(&registry, &Method::Unlock)?;
+            return Ok(());
         }
         self.locked.store(true, Ordering::Release);
         if let Some((old, _)) = history.take() {
@@ -84,6 +107,19 @@ impl Service {
         let store = Store::open(self.dir.clone(), mode, source)
             .await
             .map_err(storage)?;
+        // A lock can outlive the previous store and the session's selection.
+        // Validate before exposing history or allowing recovery to resume.
+        if let Some(session) = session {
+            let admission = store
+                .registry()
+                .await
+                .map_err(storage)
+                .and_then(|registry| session.validate(&registry, &Method::Unlock));
+            if let Err(error) = admission {
+                store.close().await.map_err(storage)?;
+                return Err(error);
+            }
+        }
         *history = Some((store, expected.await.map_err(|_| Error::Unavailable)?));
         self.locked.store(false, Ordering::Release);
         Ok(())
@@ -155,6 +191,7 @@ impl Service {
 
     pub async fn receive(&self, mut events: mpsc::Receiver<Event>) {
         while let Some(Event::Observation {
+            live,
             generation,
             observation,
         }) = events.recv().await
@@ -173,18 +210,36 @@ impl Service {
                 .is_ok_and(|r| r.is_some_and(|r| r.scope == observation.scope));
             // The actor can lose MAP independently while storage or the keyring
             // is busy. Revalidate the session after both asynchronous checks.
-            if !bound
-                || self.check(tag).await.is_err()
-                || !self.phone.status().current(generation, observation.scope)
-                || store.apply(observation).await.is_err()
-            {
-                // Drop this generation. The next connection scans overlapping pages.
+            if !bound || self.check(tag).await.is_err() {
                 let _ = self.phone.disconnect().await;
+                continue;
+            }
+            if !self.phone.status().current(generation, observation.scope) {
+                continue;
+            }
+            let scope = observation.scope;
+            match store.apply_new(observation).await {
+                Ok((id, true))
+                    if live
+                        && self.phone.status().current(generation, scope)
+                        && !self.locked.load(Ordering::Acquire) =>
+                {
+                    notifications::incoming(store, id).await;
+                }
+                Err(_) => {
+                    let _ = self.phone.disconnect().await;
+                }
+                _ => (),
             }
         }
     }
 
-    pub async fn handle(self: &Arc<Self>, method: Method, policy: &Arc<Policy>) -> Reply {
+    pub async fn handle(
+        self: &Arc<Self>,
+        method: Method,
+        policy: &Arc<Policy>,
+        session: &mut Session,
+    ) -> Reply {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Error::Unavailable);
         }
@@ -195,13 +250,11 @@ impl Service {
                 } else {
                     Mode::Existing
                 };
-                self.open(mode, true).await?;
+                self.open_session(mode, true, Some(session)).await?;
                 return Ok(json!({"locked":false}));
             }
-            Method::Disconnect => {
-                let _guard = self.session.lock().await;
-                self.phone.disconnect().await?;
-                return Ok(json!({"connected":false}));
+            Method::SaveDevice { .. } | Method::SelectDevice { .. } => {
+                return self.change_device(method, session, policy).await;
             }
             Method::Hello { .. } => return Err(Error::Version),
             _ => {}
@@ -212,23 +265,64 @@ impl Service {
         } else {
             Err(Error::Locked)
         };
-        if matches!(method, Method::Status) {
-            let status = self.phone.status();
-            let mut value = json!({"locked":available.is_err(), "paired":status.paired,
-                "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":status.gap});
-            if let Some((store, _)) = history.as_ref().filter(|_| available.is_ok()) {
-                value["configured"] = json!(store.route().await.map_err(storage)?.is_some());
-                value["sequence"] = json!(store.high_water().await.map_err(storage)?);
-            }
-            return Ok(value);
+        if matches!(method, Method::Status) && available.is_err() {
+            return Ok(
+                json!({"locked":true,"paired":false,"map":false,"mns":false,"pbap":false,"ancs":false,"gap":false}),
+            );
         }
         available?;
         let (store, tag) = history.as_ref().ok_or(Error::Locked)?;
+        let registry = store.registry().await.map_err(storage)?;
+        session.validate(&registry, &method)?;
+        let revision = registry.revision;
         match method {
-            Method::Watch { after } => {
+            Method::Status => {
+                let mut status = self.phone.status();
+                if status.scope.is_some() && status.scope != registry.selected {
+                    status = Default::default();
+                }
+                let paused = match registry.selected {
+                    Some(scope) => store.paused(scope).await.map_err(storage)?,
+                    None => false,
+                };
+                let value = json!({"locked":false,"paused":paused,"permission_required":status.permission_required,"paired":status.paired,
+                "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":status.gap,
+                "configured":registry.selected.is_some(),
+                "sequence":store.high_water().await.map_err(storage)?});
+                Ok(session.response(value, revision))
+            }
+            Method::Devices => {
+                let devices=registry.routes.iter().map(|r|json!({"device_id":r.scope.device.to_string(),"selected":Some(r.scope)==registry.selected})).collect::<Vec<_>>();
+                Ok(json!({"revision":revision,"devices":devices}))
+            }
+            Method::Disconnect => {
+                let _guard = self.session.lock().await;
+                if let Some(Route { scope, .. }) = store.route().await.map_err(storage)? {
+                    store.set_paused(scope, true).await.map_err(storage)?;
+                }
+                self.phone.disconnect().await?;
+                Ok(json!({"connected":false}))
+            }
+            Method::Watch { after } | Method::WatchScoped { after, .. } => {
+                let mut live = store.subscribe();
+                let event = next(store, after).await?;
+                if !event.is_null() {
+                    self.check(tag).await?;
+                    return Ok(session.response(event, revision));
+                }
+                drop(history);
+                let _ = timeout(Duration::from_secs(10), live.recv()).await;
+                let history = self.history.read().await;
+                let (store, tag) = history.as_ref().ok_or(Error::Locked)?;
+                self.check(tag).await?;
+                let current = store.registry().await.map_err(storage)?;
+                session.validate(&current, &method)?;
+                if current.revision != revision {
+                    return Err(Error::Expired);
+                }
                 let event = next(store, after).await?;
                 self.check(tag).await?;
-                Ok(event)
+                Ok(session.response(event, revision))
             }
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
             Method::Connect => self.connect(store, tag, None).await,
@@ -243,7 +337,40 @@ impl Service {
                     .map_err(storage)?
                     .ok_or(Error::NotFound)?;
                 let scope = route.scope;
+                let queued = matches!(method, Method::Queue { .. });
                 let view = match method {
+                    Method::Outbox {
+                        offset, sequence, ..
+                    } => snapshot(store.outbox(scope, offset, sequence, 101).await),
+                    Method::Receipt { request_id, .. } => {
+                        let id = request_uuid(&request_id)?;
+                        let saved = store
+                            .submission_receipt(scope, "local-cli".into(), id)
+                            .await
+                            .map_err(storage)?;
+                        self.check(tag).await?;
+                        let (record, held) = saved.ok_or(Error::NotFound)?;
+                        let mut value = receipt(record);
+                        value["held"] = json!(held);
+                        return Ok(session.response(value, revision));
+                    }
+                    Method::Draft { recipient, .. } => {
+                        let draft = store.draft(scope, recipient).await.map_err(storage)?;
+                        Ok(json!({"draft_revision":draft.revision,"text":draft.body}))
+                    }
+                    Method::UpdateDraft {
+                        recipient,
+                        draft_revision,
+                        text,
+                        ..
+                    } => {
+                        let draft = store
+                            .edit_draft(scope, recipient, draft_revision, text)
+                            .await
+                            .map_err(storage)?;
+                        Ok(json!({"draft_revision":draft.revision,"text":draft.body}))
+                    }
+                    Method::Queue { consent: false, .. } => Err(Error::Invalid),
                     Method::Contacts { refresh } => {
                         if refresh {
                             let _guard = self.session.lock().await;
@@ -274,28 +401,47 @@ impl Service {
                     Method::Search { query } if !query.trim().is_empty() && query.len() <= 4096 => {
                         snapshot(store.snapshot(scope, query, 101).await)
                     }
-                    Method::Send {
+                    Method::Queue {
+                        recipient,
+                        text,
+                        request_id,
+                        ..
+                    }
+                    | Method::SendScoped {
+                        recipient,
+                        text,
+                        request_id,
+                        ..
+                    }
+                    | Method::Send {
                         recipient,
                         text,
                         request_id,
                     } => {
-                        let id = Uuid::parse_str(&request_id).map_err(|_| Error::Invalid)?;
-                        if id.is_nil() {
-                            return Err(Error::Invalid);
-                        }
                         let request = SendRequest {
                             caller: "local-cli".into(),
-                            request_id: id.to_string(),
+                            request_id: request_uuid(&request_id)?,
                             scope,
                             recipient,
                             body: text,
                         };
+                        if queued {
+                            validate_payload(&request)?;
+                            if !policy.can_send() {
+                                return Err(Error::Forbidden);
+                            }
+                            let (saved, _) = store
+                                .enqueue(request)
+                                .await
+                                .map_err(|e| self.dispatch_error(e))?;
+                            return Ok(receipt(saved));
+                        }
                         return self.send(store, tag, request, policy.clone()).await;
                     }
                     _ => Err(Error::Invalid),
                 };
                 self.check(tag).await?;
-                view
+                view.map(|value| session.response(value, revision))
             }
         }
     }
@@ -309,25 +455,29 @@ impl Service {
                 return Err(Error::Conflict);
             }
             (Some(saved), _) => saved,
-            (None, Some(locator)) if !locator.is_empty() && locator.len() <= 64 => Route {
-                locator,
-                scope: Scope {
-                    provider: Uuid::now_v7(),
-                    account: Uuid::now_v7(),
-                    device: Uuid::now_v7(),
-                    store: Uuid::now_v7(),
-                },
-            },
+            (None, Some(locator)) if !locator.is_empty() && locator.len() <= 64 => {
+                new_route(locator)
+            }
             (None, None) => return Err(Error::NotFound),
             _ => return Err(Error::Invalid),
         };
         self.check(tag).await?;
-        self.phone.connect(&route, pair).await?;
+        if let Err(e) = self.phone.connect(&route, pair).await {
+            if !pair && self.phone.status().permission_required {
+                store.set_paused(route.scope, true).await.map_err(storage)?;
+            }
+            return Err(e);
+        }
         if let Err(e) = self.check(tag).await {
             let _ = self.phone.disconnect().await;
             return Err(e);
         }
+        let scope = route.scope;
         if let Err(e) = store.bind(route).await {
+            let _ = self.phone.disconnect().await;
+            return Err(storage(e));
+        }
+        if !pair && let Err(e) = store.set_paused(scope, false).await {
             let _ = self.phone.disconnect().await;
             return Err(storage(e));
         }
@@ -349,12 +499,9 @@ impl Service {
         if let Some(old) = store.replay(request.clone()).await.map_err(storage)? {
             return Ok(receipt(old));
         }
-        if request.body.len() >= 32768
-            || request.body.trim().is_empty()
-            || request.recipient.len() > 254
-            || !valid_message(&request.recipient, &request.body)
-        {
-            return Err(Error::Invalid);
+        validate_payload(&request)?;
+        if store.paused(request.scope).await.map_err(storage)? {
+            return Err(Error::Offline);
         }
         let admitted = self.phone.status();
         if !admitted.map || admitted.scope != Some(request.scope) {
@@ -388,6 +535,72 @@ impl Service {
         {
             return replay(store, request).await;
         }
+        self.submit_claim(store, tag, request, intent.id, generation, policy)
+            .await
+    }
+
+    // Only explicit delayed intents can reach this path. Reacquire the
+    // admission gate between attempts so a pending switch can drain promptly.
+    pub(crate) async fn dispatch_queued(self: &Arc<Self>, policy: Arc<Policy>) {
+        for _ in 0..16 {
+            let history = self.history.read().await;
+            let Some((store, tag)) = history.as_ref() else {
+                return;
+            };
+            let _guard = self.session.lock().await;
+            let status = self.phone.status();
+            let Some(scope) = status.scope else { return };
+            if !status.map
+                || !policy.can_send()
+                || self.stopping.load(Ordering::Acquire)
+                || self.check(tag).await.is_err()
+                || store.paused(scope).await != Ok(false)
+            {
+                return;
+            }
+            let Ok(queue) = store.queued(scope).await else {
+                return;
+            };
+            let Some((id, request)) = queue.into_iter().next() else {
+                return;
+            };
+            if request.caller != "local-cli"
+                || request.scope != scope
+                || validate_payload(&request).is_err()
+                || !self.phone.status().current(status.generation(), scope)
+                || !policy.can_send()
+                || self.stopping.load(Ordering::Acquire)
+            {
+                return;
+            }
+            match store.claim_queued(id, scope).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    self.dispatch_error(e);
+                    return;
+                }
+            }
+            if self
+                .submit_claim(store, tag, request, id, status.generation(), policy.clone())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    async fn submit_claim(
+        self: &Arc<Self>,
+        store: &Store,
+        tag: &[u8; 32],
+        request: SendRequest,
+        id: MessageId,
+        generation: u64,
+        policy: Arc<Policy>,
+    ) -> Reply {
+        let scope = request.scope;
         // Session ownership cannot change while we hold the mutex. The actor
         // checks the key again after waiting for scans and outbox navigation.
         let service = self.clone();
@@ -403,7 +616,7 @@ impl Service {
             Outcome::Failed => SendStatus::Failed,
             Outcome::Unknown => SendStatus::Unknown,
         };
-        match store.finish(intent.id, status).await {
+        match store.finish(id, status).await {
             Ok(result) => Ok(receipt(result)),
             Err(_) => {
                 self.locked.store(true, Ordering::Release);
@@ -411,6 +624,25 @@ impl Service {
             }
         }
     }
+}
+
+fn request_uuid(value: &str) -> Result<String, Error> {
+    let id = Uuid::parse_str(value).map_err(|_| Error::Invalid)?;
+    if id.is_nil() {
+        return Err(Error::Invalid);
+    }
+    Ok(id.to_string())
+}
+
+fn validate_payload(request: &SendRequest) -> Result<(), Error> {
+    if request.body.len() >= 32768
+        || request.body.trim().is_empty()
+        || request.recipient.len() > 254
+        || !valid_message(&request.recipient, &request.body)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }
 
 async fn replay(store: &Store, request: SendRequest) -> Reply {
@@ -428,6 +660,7 @@ fn receipt(value: Receipt) -> Value {
 
 fn status_name(value: SendStatus) -> &'static str {
     match value {
+        SendStatus::Queued => "queued",
         SendStatus::Pending => "pending",
         SendStatus::Submitting => "submitting",
         SendStatus::Accepted => "accepted",
@@ -465,24 +698,14 @@ fn snapshot(result: tuxt_storage::Result<Snapshot>) -> Reply {
     let rows = snapshot.rows.into_iter().map(|r|json!({
         "message_id":r.id.0.to_string(),"address":r.address,"text":r.body,
         "observed_ms":r.observed_ms,"ambiguous":r.ambiguous,
+        "held":r.held,"suspected_group":r.suspected_group,"read_only":r.suspected_group || r.ambiguous,
         "status":r.outbound.map(status_name).unwrap_or(if r.ambiguous {"ambiguous"} else {"received"})
     }));
     Ok(page("rows", rows, json!(snapshot.sequence)))
 }
 
 async fn next(store: &Store, after: i64) -> Reply {
-    // Subscribe first. A commit racing the durable lookup cannot be missed.
-    let mut live = store.subscribe();
-    if after < 0 || after > store.high_water().await.map_err(storage)? {
-        return Err(Error::Expired);
-    }
-    let mut change = store.next_change(after).await.map_err(storage)?;
-    if change.is_none() {
-        if timeout(Duration::from_secs(10), live.recv()).await.is_err() {
-            return Ok(Value::Null);
-        }
-        change = store.next_change(after).await.map_err(storage)?;
-    }
+    let change = store.next_change(after).await.map_err(storage)?;
     let Some(change) = change else {
         return Ok(Value::Null);
     };

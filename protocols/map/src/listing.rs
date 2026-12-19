@@ -9,6 +9,8 @@ use quick_xml::{
 
 pub struct Entry {
     pub handle: Handle,
+    /// Multiple addresses in either listing field. Do not retain recipients.
+    pub multiple_addresses: bool,
     pub sender_name: Option<String>,
     pub sender_address: Option<String>,
     pub subject: Option<String>,
@@ -56,6 +58,7 @@ fn entry(tag: &BytesStart<'_>) -> Result<Entry, Error> {
         mut message_type,
         mut datetime,
     ) = (None, None, None, None, None, None);
+    let mut multiple_addresses = false;
     for attr in tag.attributes() {
         let attr = attr.map_err(|_| Bad)?;
         let value = attr
@@ -63,6 +66,16 @@ fn entry(tag: &BytesStart<'_>) -> Result<Entry, Error> {
             .map_err(|_| Bad)?;
         if value.is_empty() {
             continue;
+        }
+        if matches!(
+            attr.key.as_ref(),
+            b"sender_addressing" | b"recipient_addressing"
+        ) {
+            multiple_addresses |= value
+                .split([',', ';'])
+                .filter(|part| !part.trim().is_empty())
+                .nth(1)
+                .is_some();
         }
         match attr.key.as_ref() {
             b"handle" => handle = Some(Handle::parse(&value)?),
@@ -76,6 +89,7 @@ fn entry(tag: &BytesStart<'_>) -> Result<Entry, Error> {
     }
     Ok(Entry {
         handle: handle.ok_or(Bad)?,
+        multiple_addresses,
         sender_name,
         sender_address,
         subject,

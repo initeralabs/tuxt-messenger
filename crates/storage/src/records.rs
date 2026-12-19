@@ -22,7 +22,7 @@ pub(super) fn scope_key(s: Scope) -> [u8; 64] {
 fn evidence(db: &Connection, id: MessageId, conflict: bool) -> Result<Option<Evidence>> {
     let row = db
         .query_row(
-            "SELECT body,sender,alternate_sender,service,source_ms,observed_ms
+            "SELECT body,sender,alternate_sender,service,source_ms,observed_ms,suspected_group
          FROM evidence WHERE message_id=? AND conflict=?",
             params![id.0.as_bytes(), conflict],
             |row| {
@@ -40,6 +40,7 @@ fn evidence(db: &Connection, id: MessageId, conflict: bool) -> Result<Option<Evi
                     service,
                     source_ms: row.get(4)?,
                     observed_ms: row.get(5)?,
+                    suspected_group: row.get(6)?,
                 })
             },
         )
@@ -67,10 +68,11 @@ fn store_evidence(db: &Connection, id: MessageId, conflict: bool, value: &Eviden
     };
     db.execute(
         "INSERT INTO evidence
-        (message_id, conflict, body, sender, alternate_sender, service, source_ms, observed_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (message_id, conflict, body, sender, alternate_sender, service, source_ms, observed_ms, suspected_group)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(message_id, conflict) DO UPDATE SET
-        sender=excluded.sender, service=excluded.service, source_ms=excluded.source_ms",
+        sender=excluded.sender, service=excluded.service, source_ms=excluded.source_ms,
+        suspected_group=excluded.suspected_group",
         params![
             id.0.as_bytes(),
             conflict,
@@ -79,13 +81,14 @@ fn store_evidence(db: &Connection, id: MessageId, conflict: bool, value: &Eviden
             value.alternate_sender,
             service,
             value.source_ms,
-            value.observed_ms
+            value.observed_ms,
+            value.suspected_group
         ],
     )?;
     Ok(())
 }
 
-pub(super) fn apply(db: &mut Connection, input: Observation) -> Result<(MessageId, bool)> {
+pub(super) fn apply(db: &mut Connection, input: Observation) -> Result<(MessageId, bool, bool)> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let scope = scope_key(input.scope);
     crate::history::require_route(&tx, input.scope)?;
@@ -133,7 +136,7 @@ pub(super) fn apply(db: &mut Connection, input: Observation) -> Result<(MessageI
         )?;
     }
     tx.commit()?;
-    Ok((id, changed))
+    Ok((id, changed, mapped.is_none()))
 }
 
 pub(super) fn checkpoint(db: &Connection, scope: Scope) -> Result<Option<u64>> {

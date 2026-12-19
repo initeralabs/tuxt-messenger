@@ -1368,6 +1368,7 @@ dependencies = [
  "bluer",
  "bluesdp",
  "futures",
+ "rustix",
  "tokio",
  "tuxt-core",
  "tuxt-map",
@@ -1492,6 +1493,7 @@ dependencies = [
  "tuxt-client",
  "tuxt-core",
  "tuxt-storage",
+ "zbus",
  "zeroize",
 ]
 
