@@ -20,6 +20,7 @@ The planned default experience uses Bluetooth, with no companion app, Mac, Apple
 | [Product specification](docs/product/specification.md) | Installation, pairing, daily use and limitations |
 | [Visual design](docs/product/design.md) | Classic layout, keyboard access, Omarchy themes and toolkit evaluation |
 | [Roadmap](docs/roadmap.md) | Implementation order, dependencies and release criteria |
+| [M2 handoff](docs/development/m2.md) | Start the single-phone daemon and CLI milestone |
 | [System architecture](docs/architecture/system.md) | Processes, Bluetooth, providers and recovery |
 | [Messaging and local API](docs/architecture/messaging.md) | Data ownership, message lifecycle and JSON-RPC examples |
 | [Privacy and security](docs/architecture/privacy.md) | Trust boundaries, encryption and access policies |

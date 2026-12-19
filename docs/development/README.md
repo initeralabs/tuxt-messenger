@@ -1,6 +1,6 @@
 # Development guide
 
-[Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [M1 handoff](m1.md) · [Hardware tests](../research/hardware.md)
+[Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [M2 handoff](m2.md) · [M1 handoff](m1.md) · [Hardware tests](../research/hardware.md)
 
 The Cargo workspace currently contains the [M1 validation runner](../../tools/m1-check/README.md), the [M0 probe](../../tools/probe/README.md), the [OBEX codec and session](../../protocols/obex/src/lib.rs), [MAP client](../../protocols/map/src/lib.rs), [MNS receiver](../../protocols/map/src/mns.rs), optional [PBAP](../../protocols/pbap/src/lib.rs) and [ANCS](../../protocols/ancs/src/lib.rs) crates and [synthetic phone tests](../../tests/simulator/tests/phone.rs). Build with `cargo build --locked` and run `cargo test --locked`. The following layout is a target for subsequent milestones.
 
