@@ -785,6 +785,18 @@ name = "tuxt-ancs"
 version = "0.1.0"
 
 [[package]]
+name = "tuxt-m1-check"
+version = "0.1.0"
+dependencies = [
+ "bluer",
+ "bluesdp",
+ "futures",
+ "tokio",
+ "tuxt-map",
+ "tuxt-obex",
+]
+
+[[package]]
 name = "tuxt-map"
 version = "0.1.0"
 dependencies = [

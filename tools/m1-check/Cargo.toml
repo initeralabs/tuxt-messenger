@@ -1,0 +1,14 @@
+[package]
+name = "tuxt-m1-check"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"] }
+bluesdp = "0.1"
+futures = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tuxt-map = { path = "../../protocols/map" }
+tuxt-obex = { path = "../../protocols/obex" }
