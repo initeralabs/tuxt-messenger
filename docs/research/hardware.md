@@ -24,11 +24,12 @@ Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence r
 | Email-addressed iMessage to iPad Pro and reply | — | [Pass](m0.md) | — |
 | Existing one-recipient exchange before and after link drop | [Pass](m0.md) | [Pass · email to iPad](m0.md) | — |
 | New one-recipient conversation and reply | — | — | — |
-| Inbound body and sender while phone locked | — | — | — |
+| Outbound submission and confirmed delivery while locked | — | [Pass](m0.md) | — |
+| Inbound body and sender while phone locked | — | [Partial · body only](m0.md) | — |
 | Service identified independently at destination | — | — | — |
 | Unicode, multiline and negotiated size boundary | — | — | — |
 | MNS events and observed status semantics | [Partial · NewMessage](m0.md) | [Partial · NewMessage, SendingSuccess](m0.md) | [Partial · SendingSuccess](m0.md) |
-| Reconnect and recovery of offline interval | — | — | — |
+| Reconnect and recovery of offline interval | — | [Pass · two recent messages while locked](m0.md) | — |
 | Text sent directly on iPhone appears on Linux | — | — | — |
 | Read flag changes both ways | — | — | — |
 | Image description versus actual media | — | — | — |
