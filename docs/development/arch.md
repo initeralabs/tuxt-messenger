@@ -23,6 +23,14 @@ and matching codes privately, allow notifications on the phone and enable
 optional contact sharing separately. Do not reuse a lost bond for another
 phone. Closing the window leaves the daemon running.
 
+If the daemon stops, leave the GUI open. It hides the conversation and
+checks for the local service again after 250 milliseconds, doubling the
+delay up to five seconds. When the same phone and selection revision
+return, the conversation reopens automatically. The GUI does not start
+the service or retry a submission during these checks. Unlock a locked
+history explicitly. If a draft shows a save conflict, copy your edits
+before reloading it.
+
 Ctrl+F searches, Ctrl+N opens a direct conversation and F8 focuses a draft.
 Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY` or `TUXT_COMPOSE_KEY` to a GTK
 accelerator such as `<Control>g` or `F9`. With `TUXT_VIM=1`, j and k move

@@ -34,3 +34,22 @@ compositor lock before and after notification submission. The test fails
 if the screensaver API reports unlocked or Tuxt tries to load a preview.
 An unavailable screensaver service also yields a generic alert. Record
 what appeared separately. These checks use no phone. Do not run in CI.
+
+## Installed GUI notification routing
+
+Build the debug GTK client and run `bash tools/m4-routing.bash --rehearse`.
+The headless Sway fixture uses wtype to provide a virtual keyboard without
+typing. This lets GTK report foreground focus. A private notification
+server supplies the default action. The test daemon uses a fake phone
+and two synthetic conversations. It checks that the SDK consumes the
+activation and reports the intended thread active at the same revision.
+
+For a separately approved desktop check, install the matching packages
+and leave the ordinary service and launcher closed. On a private desktop
+run `bash tools/m4-routing.bash --installed` and click the generic alert
+within five seconds. Let the application open the conversation without
+selecting a row. Only the notification goes to the desktop bus. A private
+bus uses a copy of the installed D-Bus service file to start the installed
+GUI. The test window may close automatically. Do not send or queue.
+An expired alert needs separate approval for another run. This checks
+click routing independently of live phone receipt and notification history.

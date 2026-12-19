@@ -69,6 +69,19 @@ impl Draft {
         draft
     }
 
+    pub(super) fn suspend(&self) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        // Even an in-flight save must not chain a newer edit onto a
+        // replacement daemon before its device selection is verified.
+        if self.dirty.get() {
+            self.conflict.set(true);
+            self.status
+                .set_text("Draft not saved. Copy your edits before reloading the shared draft.");
+        }
+    }
+
     fn tracks(&self, id: &str) -> bool {
         self.pending
             .borrow()
@@ -159,6 +172,7 @@ impl Draft {
                     {
                         d.version.set(version);
                         if body == d.text() {
+                            d.conflict.set(false);
                             d.dirty.set(false);
                             d.status.set_text("Saved locally");
                         } else {
@@ -239,6 +253,9 @@ impl Live {
             .entry(address.clone())
             .or_insert_with(|| Draft::new(address.clone(), revision))
             .clone();
+        if d.pending.borrow().is_some() && !self.busy.get() {
+            self.tell("Submission unresolved. Check the receipt and phone. Do not resend.");
+        }
         if !d.saving.get() && !d.dirty.get() && !d.conflict.get() && d.pending.borrow().is_none() {
             d.load();
         }

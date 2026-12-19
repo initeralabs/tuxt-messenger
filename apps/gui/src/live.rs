@@ -52,6 +52,13 @@ fn state(row: &Value) -> &'static str {
     }
 }
 
+struct Resume {
+    device: String,
+    revision: i64,
+    target: Option<Target>,
+    showing: bool,
+}
+
 pub struct Live {
     window: glib::WeakRef<gtk::Window>,
     split: gtk::Paned,
@@ -71,6 +78,8 @@ pub struct Live {
     rows: RefCell<Vec<Value>>,
     generation: Cell<u64>,
     watching: Cell<bool>,
+    retry_ms: Cell<u64>,
+    resume: RefCell<Option<Resume>>,
     wide_position: Cell<i32>,
     last_editor: RefCell<Option<String>>,
     unread: RefCell<std::collections::HashMap<Target, usize>>,
@@ -143,6 +152,8 @@ impl Live {
             rows: RefCell::default(),
             generation: Cell::default(),
             watching: Cell::default(),
+            retry_ms: Cell::default(),
+            resume: RefCell::default(),
             wide_position: Cell::new(290),
             last_editor: RefCell::default(),
             unread: RefCell::default(),
@@ -263,11 +274,17 @@ impl Live {
     }
 
     fn reset(&self) {
+        self.retry_ms.set(0);
+        self.resume.take();
+        self.drafts.take();
+        self.clear_view();
+    }
+
+    fn clear_view(&self) {
         self.selection.set(self.selection.get() + 1);
         self.data.take();
         self.target.take();
         self.rows.take();
-        self.drafts.take();
         self.last_editor.take();
         self.unread.take();
         self.focused_row.take();
@@ -280,6 +297,43 @@ impl Live {
         clear(&self.detail);
         clear(&self.list);
         self.layout();
+    }
+
+    // Retain local edits and receipt IDs across a socket outage, but hide
+    // the private view until a fresh snapshot confirms the same selection.
+    fn interrupted(self: &Rc<Self>) {
+        if self.retry_ms.get() == 0 {
+            let resume = self.data.borrow().as_ref().and_then(|view| {
+                Some(Resume {
+                    device: view.selected()?.into(),
+                    revision: view.revision(),
+                    target: self.target.take(),
+                    showing: self.showing.get(),
+                })
+            });
+            self.resume.replace(resume);
+            for draft in self.drafts.borrow().values() {
+                draft.suspend();
+            }
+            self.clear_view();
+            self.unavailable(Error::Unavailable);
+        }
+        let delay = (self.retry_ms.get() * 2).clamp(250, 5000);
+        self.retry_ms.set(delay);
+        let generation = self.generation.get();
+        glib::timeout_add_local_once(
+            Duration::from_millis(delay),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move || {
+                    // Manual refresh or a newer snapshot supersedes this timer.
+                    if ui.generation.get() == generation && ui.retry_ms.get() != 0 {
+                        ui.refresh();
+                    }
+                }
+            ),
+        );
     }
 
     fn record_arrival(&self, view: &Snapshot, id: &str) {
@@ -335,6 +389,10 @@ impl Live {
                     }
                     let view = match result {
                         Ok(view) => view,
+                        Err(Error::Io | Error::Unavailable) => {
+                            ui.interrupted();
+                            return;
+                        }
                         Err(error) => {
                             ui.reset();
                             ui.unavailable(error);
@@ -345,12 +403,23 @@ impl Live {
                         }
                     };
                     let cursor = Cursor::try_from(&view.status).unwrap();
-                    let changed = ui.data.borrow().as_ref().is_some_and(|old| {
+                    ui.retry_ms.set(0);
+                    let resume = ui.resume.take();
+                    let restoring = resume.as_ref().is_some_and(|old| old.showing);
+                    let changed = resume.as_ref().is_some_and(|old| {
+                        old.revision != view.revision()
+                            || Some(old.device.as_str()) != view.selected()
+                    }) || ui.data.borrow().as_ref().is_some_and(|old| {
                         old.revision() != view.revision() || old.selected() != view.selected()
                     });
                     if changed {
                         ui.reset();
                         ui.tell("Phone selection changed.");
+                    } else if let Some(old) = resume {
+                        clear(&ui.detail);
+                        ui.target.replace(old.target);
+                        ui.showing.set(old.showing);
+                        ui.layout();
                     }
                     if ui.data.borrow().as_ref() != Some(&view) {
                         if !changed && let Some(id) = arrival.as_deref() {
@@ -367,7 +436,7 @@ impl Live {
                             ui.update_status();
                         }
                         if ui.target.borrow().is_some() {
-                            ui.load(false);
+                            ui.load(restoring);
                         } else {
                             ui.welcome();
                         }
@@ -582,6 +651,7 @@ impl Live {
                         }
                         match reply {
                             Ok((rows, more)) => ui.show_history(rows, more, focus),
+                            Err(Error::Io | Error::Unavailable) => ui.interrupted(),
                             Err(e) => {
                                 clear(&ui.detail);
                                 ui.rows.take();
@@ -833,6 +903,16 @@ pub(super) fn exercise() {
     click("Send…");
     click("Send once now");
     wait_for(|| RECEIPTS.load(SeqCst) == 1);
+    // A transport outage must not discard the unresolved receipt or
+    // convert the next confirmation into another submission.
+    DOWN.store(true, SeqCst);
+    ui.refresh();
+    wait_for(|| ui.retry_ms.get() >= 500 && ui.data.borrow().is_none());
+    assert!(ui.target.borrow().is_none());
+    DOWN.store(false, SeqCst);
+    wait_for(|| ui.current(1) && find(ui.detail.upcast_ref(), "Send…").is_some());
+    assert_eq!(RECEIPTS.load(SeqCst), 1);
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     click("Send…");
     wait_for(|| RECEIPTS.load(SeqCst) == 2);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);

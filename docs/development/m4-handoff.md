@@ -40,6 +40,11 @@ private input and output off chat and command lines.
 - [Selection and key loss](../research/hardware.md#m4-device-selection-and-keyring-loss)
   passed with one real phone, a synthetic offline selection and a separate
   disposable keyring test. Two physical phones remain untested on M4.
+- [Installed GUI restart](../research/hardware.md#m4-installed-gui-during-service-restart)
+  initially required Refresh. The updated GUI automatically recovered
+  in a headless systemd check. The operator removed all three original
+  packages. Recheck with rebuilt packages before testing the ordinary
+  login service. Do not reuse the pre-fix archives.
 - [Message sharing](../research/hardware.md#m4-message-sharing) was restored.
   A fresh attempt with sharing off reported a handshake denial and a
   fresh scan after restoration passed. A timed follow-up during an active
@@ -49,6 +54,8 @@ private input and output off chat and command lines.
   formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
 - First pairing remains deferred pending an unpaired test phone. Preserve
   the existing bond. Orca was unavailable. Installed theme changes require
-  consent. A real notification click through the installed client needs
-  isolation from existing queues. Keep clean-account packaging and release
+  consent. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
+  passed on a private activation bus with synthetic threads. Notification
+  history and lock transitions with the installed client remain open.
+  Keep clean-account packaging and release
   evidence separate from these development builds.

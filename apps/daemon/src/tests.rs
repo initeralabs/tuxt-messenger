@@ -35,7 +35,7 @@ use tuxt_storage::{Contact, Key, Mode, Route, SendRequest};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
     locked: AtomicBool,
     status: Mutex<Status>,
@@ -374,7 +374,7 @@ async fn lost_client_response_and_lost_ack_never_repeat_the_write() {
     server.stop().await;
 }
 
-fn incoming(fake: &Fake) -> Observation {
+pub(crate) fn incoming(fake: &Fake) -> Observation {
     Observation {
         scope: fake.status().scope.unwrap(),
         external_id: token().into_bytes(),

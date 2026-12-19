@@ -185,8 +185,11 @@ impl Live {
 
     pub(super) fn unavailable(self: &Rc<Self>, error: Error) {
         let locked = error == Error::Locked;
+        self.status.remove_css_class("connected");
         self.status.set_text(if locked {
             "History locked"
+        } else if error == Error::Unavailable {
+            "Service unavailable · Retrying…"
         } else {
             "Service unavailable"
         });

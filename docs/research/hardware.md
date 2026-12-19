@@ -123,6 +123,57 @@ restored sharing, a fresh explicit connection established both profiles
 and synced without a gap. Both sessions ended paused with an empty
 outbox and removed their temporary stores.
 
+## M4 installed GUI during service restart
+
+On 2026-12-19 the desktop operator installed matching Arch packages
+0.1.0-4 built from ea4b9eb. The [restart runner](../../tools/m4-restart.bash)
+first passed a headless rehearsal with debug binaries. The visible check
+used the installed binaries and a temporary copy of the installed user
+unit. It retained the packaged daemon command, limited sockets to Unix
+and used a private bus, disposable keyring, synthetic device and local
+draft. It left the ordinary login service alone.
+
+After the first GUI edit saved, systemd restarted the test daemon.
+The daemon PID changed and the GUI process stayed open. The CLI
+verified the same draft and revision. The window showed Service
+unavailable. One manual Refresh restored the list. The operator reopened
+the draft, confirmed the first edit and saved another. After window
+closure the CLI verified changed text and a newer revision. The device
+remained paused with an empty outbox. Temporary cleanup passed. After
+package removal the binaries and unit were absent and no test unit
+remained loaded.
+This check did not exercise unsaved edits, a connected phone or automatic
+GUI recovery.
+
+### Automatic recovery regression checks
+
+After the fix, a headless Sway rehearsal with debug binaries restarted
+the isolated systemd unit and verified a second saved edit in the same
+GUI process without Refresh or conversation selection. A separate AT-SPI
+test observed the private view disappear during an extended outage and
+return with the same saved draft and unchanged draft revision. Changing
+the device during a second outage prevented restoration of the old view.
+The GTK socket fixture retained an unresolved receipt across an outage
+without another submission. These checks used synthetic data.
+
+## M4 installed notification routing
+
+On 2026-12-19 a [routing rehearsal](../../tools/m4-routing.bash) on
+headless Sway passed after wtype supplied a virtual keyboard for GTK
+focus. On the physical desktop the first alert timed out without a
+confirmed click. On a separately approved attempt the operator clicked
+the generic Private alert and verified that the installed GUI opened the
+intended conversation. The daemon test also verified that the GUI
+consumed the activation and reported that thread active at the correct
+device revision.
+
+The desktop notification server and packaged GTK binary were real.
+A private D-Bus session launched the GUI using the installed activation
+file. The daemon test supplied two synthetic conversations and a
+notification action with a fake phone. No physical message, normal
+login service or desktop notification history was tested. After removal
+the packages, launcher and service were absent and no Tuxt process remained.
+
 ## M4 private desktop with synthetic data
 
 On 2026-12-19 the operator used [the demo launcher](../../tools/m4-desktop.bash)

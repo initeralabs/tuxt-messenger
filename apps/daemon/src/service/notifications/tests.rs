@@ -372,3 +372,162 @@ async fn operator_desktop_alert() {
     assert!(state.update(1, &session, None) == Some(id));
     assert!(state.update(1, &session, None).is_none());
 }
+
+// A private activation bus starts the actual GTK client. Only the generic
+// alert can cross to the operator's notification server.
+#[tokio::test]
+#[ignore = "offline operator check via tools/m4-routing.bash"]
+async fn operator_gui_routing() {
+    use crate::{
+        paths::Instance,
+        server,
+        tests::{Fake, incoming},
+    };
+    let root = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    assert!(root.starts_with("/dev/shm/tuxt-check-"));
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        format!("unix:path={root}/session")
+    );
+    let instance = Instance::bind(Path::new(&root), Path::new(&root)).unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = Arc::new(Service::new(
+        instance.data.clone(),
+        fake.clone(),
+        fake.clone(),
+    ));
+    let policy = Arc::new(Policy::local(
+        std::env::var("TUXT_ROUTING_BIN").unwrap().into(),
+    ));
+    service.open(Mode::Create, false).await.unwrap();
+    let mut session = Session::default();
+    session.version = 1;
+    service
+        .handle(
+            Method::Pair {
+                locator: Uuid::now_v7().to_string(),
+            },
+            &policy,
+            &mut session,
+        )
+        .await
+        .unwrap();
+    let (tx, rx) = mpsc::channel(2);
+    let target = "routing@example.invalid";
+    for (index, address) in [target, "other@example.invalid"].iter().enumerate() {
+        let mut observation = incoming(&fake);
+        observation.evidence.sender = Some((*address).into());
+        observation.evidence.body = "Synthetic routing check".into();
+        observation.evidence.observed_ms += index as i64;
+        observation.checkpoint += index as u64;
+        tx.send(Event::Observation {
+            live: false,
+            generation: 0,
+            observation,
+        })
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    service.receive(rx).await;
+    session.version = 2;
+    let snapshot = service
+        .handle(Method::Conversations, &policy, &mut session)
+        .await
+        .unwrap();
+    let rows = snapshot["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let revision = snapshot["revision"].as_i64().unwrap();
+    let id = rows.iter().find(|row| row["address"] == target).unwrap()["message_id"]
+        .as_str()
+        .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let api = service.clone();
+    let task = tokio::spawn(async move {
+        server::serve(&instance.listener, api, policy, async {
+            let _ = stopped.await;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+    let isolated = Connection::session().await.unwrap();
+    let (tx, mut alerts) = mpsc::unbounded_channel();
+    let desktop = match std::env::var("TUXT_ROUTING_ALERT") {
+        Ok(address) => Builder::address(address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap(),
+        Err(_) => Builder::session()
+            .unwrap()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .serve_at("/org/freedesktop/Notifications", Notifications(tx, true))
+            .unwrap()
+            .build()
+            .await
+            .unwrap(),
+    };
+    let action = Action {
+        isolated_activation: Some(isolated),
+        state: service.desktop.state.clone(),
+        revision,
+        id: MessageId(Uuid::parse_str(id).unwrap()),
+        _permit: service
+            .desktop
+            .listeners
+            .clone()
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    let fixture = std::env::var_os("TUXT_ROUTING_ALERT").is_none();
+    let bus = if fixture {
+        Connection::session().await.unwrap()
+    } else {
+        desktop.clone()
+    };
+    notify(&bus, "private", Some(action), async {
+        panic!("preview requested")
+    })
+    .await
+    .unwrap();
+    if fixture {
+        assert!(alerts.try_recv().unwrap() == PRIVATE);
+        desktop
+            .emit_signal(
+                None::<&str>,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(1u32, "default"),
+            )
+            .await
+            .unwrap();
+    }
+    // Activation alone is insufficient. Require the authenticated GTK
+    // client to report the intended direct thread visible and active.
+    timeout(Duration::from_secs(28), async {
+        loop {
+            let state = service.desktop.state.lock().await;
+            if state.pending.is_none()
+                && state
+                    .claims
+                    .iter()
+                    .any(|c| c.revision == revision && c.address == target)
+            {
+                break;
+            }
+            drop(state);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    if !fixture {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap();
+    service.shutdown().await.unwrap();
+}

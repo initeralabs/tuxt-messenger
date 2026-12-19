@@ -255,6 +255,9 @@ mod tests {
 // The test binary never connects to the user's daemon, including for desktop leases.
 #[cfg(test)]
 pub(crate) async fn client() -> Result<Client> {
+    if fixture::DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::Unavailable);
+    }
     let (local, remote) = tokio::net::UnixStream::pair().map_err(|_| Error::Io)?;
     tokio::spawn(fixture::serve(remote));
     Client::from_stream(local).await
@@ -266,6 +269,7 @@ pub(crate) mod fixture {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+    pub static DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub static SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
     pub static RECEIPTS: AtomicUsize = AtomicUsize::new(0);
     pub static CANCELS: AtomicUsize = AtomicUsize::new(0);

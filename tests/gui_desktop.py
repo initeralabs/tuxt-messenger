@@ -45,6 +45,10 @@ def probe(pid, step):
                      Atspi.Text.get_text(node, 0, -1) == draft for node in nodes)
         if step == "draft":
             success = loaded and recipient in names
+        elif step == "outage":
+            success = not loaded and recipient not in names and "Refresh" in names
+        elif step == "changed":
+            success = not loaded and recipient not in names and "Phone selection changed." in names
         elif step == "locked":
             success = not loaded and recipient not in names and "Unlock history" in names
         else:
@@ -99,7 +103,7 @@ def run(root, binaries):
                     "int(sys.argv[2]),sys.argv[3])", __file__, str(app.pid), step,
                     payload=json.dumps([recipient, draft]).encode())
             except subprocess.CalledProcessError as failure:
-                if b"GLib.GError" in failure.stderr and step in ("draft", "locked", "ready"):
+                if b"GLib.GError" in failure.stderr and step in ("draft", "locked", "ready", "outage", "changed"):
                     time.sleep(0.25)
                     continue
                 raise
@@ -142,10 +146,37 @@ def run(root, binaries):
                 with running(env, binaries / "tuxt-gui") as app:
                     inspect(app, "open")
                     inspect(app, "draft")
-                    ring.terminate()
-                    ring.wait(timeout=5)
-                    inspect(app, "locked")
-                assert cli("status")["locked"]
+                    service.terminate()
+                    assert service.wait(timeout=15) == 0
+                    inspect(app, "outage")
+                    time.sleep(1)  # Miss more than one retry. No manual Refresh.
+                    with running(env, binaries / "tuxtd", drain=25):
+                        inspect(app, "draft")
+                        assert cli("status")["paused"]
+                        saved = cli("draft", "--revision", str(result["revision"]), payload=recipient.encode())
+                        assert saved["draft_revision"] == 1 and saved["text"] == draft
+                    inspect(app, "outage")
+                    # Change the selection while the GUI's socket is absent.
+                    alternate = root / "other-runtime"
+                    alternate.mkdir(mode=0o700)
+                    env["XDG_RUNTIME_DIR"] = str(alternate)
+                    with running(env, binaries / "tuxtd") as other:
+                        wait_for(other, (alternate / "tuxt/tuxt.sock").exists)
+                        second = cli("save-device", payload=secrets.token_bytes(6).hex(":").encode())
+                        changed = cli("select-device", "--revision", str(result["revision"]),
+                                      payload=second["device_id"].encode())
+                    env["XDG_RUNTIME_DIR"] = str(root)
+                    with running(env, binaries / "tuxtd", drain=25):
+                        inspect(app, "changed")
+                        # Put private content back on screen before checking key loss.
+                        cli("select-device", "--revision", str(changed["revision"]),
+                            payload=device["device_id"].encode())
+                        inspect(app, "open")
+                        inspect(app, "draft")
+                        ring.terminate()
+                        ring.wait(timeout=5)
+                        inspect(app, "locked")
+                        assert cli("status")["locked"]
 
 
 if __name__ == "__main__":
