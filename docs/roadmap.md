@@ -2,12 +2,12 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-The first useful result is a text exchanged between two people through a stock iPhone and a Linux CLI. Each milestone ends with an observable result. Dates and supported devices depend on the hardware findings. The [M0 individual SMS gate passed](research/m0.md) on one setup. M1 can begin. The remaining compatibility matrix, including iMessage and RCS, stays open.
+**M0 complete. M1 is next.** Start with the [M1 handoff](development/m1.md). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |
 | M0 | Evidence that one-to-one Bluetooth texting works on a documented setup | Test devices |
-| M1 | Reusable Rust protocols and a simulated phone | M0 traces and findings |
+| M1 | Reusable Rust protocols and a simulated phone | M0 observations and synthetic fixtures |
 | M2 | Persistent daemon and CLI for one phone | M1 |
 | M3 | Recoverable daily use and a packaged CLI preview | M2 |
 | M4 | Classic desktop application and Arch desktop preview | M3 and toolkit decision |
@@ -16,20 +16,18 @@ The first useful result is a text exchanged between two people through a stock i
 
 ## M0 · Prove the phone path
 
-1. Record iOS, adapter, firmware, kernel, BlueZ, permission and carrier details. Use test contacts with access to both ends.
-2. Build a disposable Rust probe. Discover MAP and PBAP via SDP, open RFCOMM, navigate the inbox, retrieve a body and submit a one-recipient text. A BlueZ OBEX comparison can isolate implementation differences.
-3. Register MNS, compare notifications with inbox listings and measure what survives a reconnect. Try PBAP and ANCS separately. Run the [test matrix](research/hardware.md).
-4. Publish sanitized findings and a supported, unavailable or unverified label for each operation.
+**Passed on one setup.** The receiving device confirmed the intended individual text, Linux retrieved the reply and both directions worked again after reconnect. This passed for SMS and email-addressed iMessage. RCS delivery and delayed retrieval passed separately. See [M0 observations](research/m0.md) for the setup, permission flow, PBAP refresh, locked-phone behavior, pagination and identity tests.
 
-**Exit when** a receiving device confirms the exact text and intended recipient, a reply is retrieved on Linux, and both work again after a reconnect on at least one setup. Record actual service routing separately. If a path fails, isolate permissions, adapter and protocol behavior before expanding scope. Missing RCS evidence blocks an RCS support claim, not an SMS preview.
+Carry forward the incomplete inbox and missing phone-composed sends. Continue testing new conversations, other routes, ANCS, offline Linux operation, read state, packet limits and different devices alongside implementation. Record actual service routing separately. Keep unsupported claims out of release notes.
 
 ## M1 · Build the protocol foundation
 
-- Extend the probe workspace with reusable crates and CI. Implement framed OBEX over asynchronous streams, then MAP, bMessage, MNS and PBAP with vCard parsing. Add optional ANCS behind its own capability.
-- Simulate both sides of MNS and MAP over in-memory streams. Test real packet limits, folder changes, fragmented responses, malformed input and timeout recovery.
-- Replay the M0 exchange on hardware with the independent implementation. Maintain a specification and experiment reference for each iOS quirk.
+1. Start with reusable asynchronous OBEX framing, bounded I/O, synthetic duplex tests and Rust CI. Preserve the probe as a working hardware reference.
+2. Add typed sessions, MAP, bMessage and an independent MNS stream. Exercise send, receive, reconnect and ambiguous submission in the simulator.
+3. Add PBAP and vCard parsing. Isolate optional ANCS behind its own capability. Test missing permissions and unavailable optional profiles.
+4. Replay the exchange through the new implementation on controlled hardware. Record sanitized evidence and distinguish observed quirks from protocol requirements.
 
-**Exit when** automated tests reproduce a send, receive, reconnect and lost acknowledgement without a phone. The hardware run still works with contact sharing and ANCS disabled. Unsupported payload sizes fail before transmission.
+**Exit when** automated tests reproduce a send, receive, reconnect and lost acknowledgement without a phone. The hardware run still works with contact sharing and ANCS disabled. Unsupported payload sizes fail before transmission. See the [acceptance checks](development/m1.md).
 
 ## M2 · Deliver the first complete CLI workflow
 

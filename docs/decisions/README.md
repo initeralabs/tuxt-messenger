@@ -23,7 +23,7 @@ Accepted during initial design on 2026-12-18. These decisions constrain the firs
 
 ## Still open
 
-- **M0** establishes real profile behavior, service routing and hardware compatibility. See [experiments](../research/hardware.md).
+- **M1** tests the [M0 observations](../research/m0.md) against the simulator and reusable protocols. Handle lifetime, inbox retention, routing and device coverage remain [open](../research/hardware.md).
 - **M2–M3** define the final wire schema, grant mechanism, database recovery options and event retention. See [privacy](../architecture/privacy.md).
 - **Before M4** choose a GUI toolkit using the [prototype criteria](../product/design.md). Finish icon artwork after size and contrast tests.
 - **Later** choose a provider only after establishing a reliable group send path and reviewing account, licensing and operational implications.

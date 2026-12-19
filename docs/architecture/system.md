@@ -2,6 +2,8 @@
 
 [Decision log](../decisions/README.md) · [Data and IPC](messaging.md) · [Privacy](privacy.md)
 
+This is the target architecture. The current executable is the [M0 probe](../../tools/probe/README.md). [M1](../development/m1.md) builds the protocol components and simulator. M2 introduces the daemon and persistent storage.
+
 One asynchronous Rust daemon, `tuxtd`, owns Bluetooth, message history and transmission for a Linux user. Clients can exit independently. The first release has no application server or external network dependency on Linux.
 
 ```mermaid
@@ -82,6 +84,20 @@ Manual pause overrides retries from every state and survives restarts. Observe a
 6. **ANCS.** Use BLE GATT separately. Request only relevant Messages notification attributes, discard unrelated notifications and allow users to skip additional pairing. Correlation provides hints. It cannot grant send permission.
 
 Write the protocol layers and protocol-specific formats independently. General Bluetooth, async, parsing and cryptographic libraries are permitted. Keep BlueZ OBEX as a diagnostic comparison only. See [hardware validation](../research/hardware.md).
+
+## Bluetooth evidence and failure handling
+
+Use [M0 observations](../research/m0.md) as test cases. Keep wire data separate from product decisions.
+
+| Boundary | Behavior |
+| --- | --- |
+| BlueZ adapter | Publish MNS with the public browse group, confirm registration and verify the incoming peer. In the observed setup, permission denial during MAP connect required enabling Show Notifications. Surface that recovery path without repeatedly pairing. |
+| OBEX session | Apply a local receive bound and the peer's negotiated outbound bound. Bound aggregate bytes, continuations and elapsed time. Discard a session interrupted mid-frame. Distinguish a failure before submission from loss of a response after writing. |
+| MAP and MNS | Keep separate streams. Acknowledge valid events promptly and schedule retrieval on the MAP actor. On reconnect, restore subscriptions and scan overlapping inbox pages. Coalesce missed work into a bounded rescan if notifications overflow. |
+| Address resolution | Compare listing sender information with the originator vCard before the bMessage envelope. Retain disagreement as uncertain. Use PBAP for display enrichment only. Refresh shared cards separately and replace a snapshot only after a successful complete pull. |
+| Routing and status | Preserve the reported service as unknown when evidence is insufficient. An SMS_GSM envelope can carry iMessage. A successful PUT or SendingSuccess event alone cannot establish delivery. |
+
+M1 exercises these boundaries in memory. M2 applies [durable reconciliation](messaging.md) and exposes gaps to clients. A working MAP session must remain usable when contact access or optional BLE notifications are unavailable.
 
 ## Provider contract
 

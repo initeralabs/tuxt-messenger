@@ -1,6 +1,6 @@
 # Development guide
 
-[Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [First experiment](../research/hardware.md)
+[Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [M1 handoff](m1.md) · [Hardware tests](../research/hardware.md)
 
 The Cargo workspace currently contains the [M0 probe](../../tools/probe/README.md) under `tools/probe/`. Build with `cargo build --locked` and run `cargo test --locked`. The following layout is a target for subsequent milestones.
 

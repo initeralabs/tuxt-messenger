@@ -43,7 +43,12 @@ Never automatically retry an uncertain send. A user-authorized retry gets a new 
 
 ## Receiving and reconciling
 
-Fetch the body for an MNS event, record the source and normalize addresses. Upsert matching scoped identifiers transactionally before broadcasting. Backfill the limited inbox on reconnect using overlapping pages and advance cursors only after durable success. Do not infer deletion from disappearance in a short inbox. Mark partial history honestly.
+Use the [M0 identity and history results](../research/m0.md) to guide reconciliation. M1 tests the following rules with an in-memory model. M2 persists the outcomes.
+
+1. Associate the event with the selected provider account, bonded phone and MAP message store. Validate the hexadecimal handle and compare its numeric value within that scope. A connection generation filters stale callbacks. Reopening a session alone does not invalidate the earlier identity mapping.
+2. Retrieve the message by handle. Correlate notifications and listing entries with the same scoped handle. Upsert one local message and emit only material changes. Distinct handles can represent identical text sent twice. If a previously mapped handle conflicts with reliable identity evidence or the store has reset, preserve the old record and flag the ambiguity for reconciliation.
+3. On reconnect, read bounded overlapping pages. Compare the leading page again to detect movement. Stop on an empty page, repeated page without progress or a work limit. Reconcile changes within a bounded retry budget. Mark gaps when coverage is uncertain. Treat reported size as a snapshot of visible entries. Never hard-code ten as a ceiling or persist a page offset as a stable cursor.
+4. Commit records and sync progress atomically before broadcasting. Retain previously observed messages that leave the window. A reply may arrive with no corresponding phone-composed send. Never fabricate that send or infer deletion, delivery or failure from an absent record.
 
 An ANCS preview can help classify a live text. Repeated bodies, delayed notifications, redacted previews and localized titles can produce ambiguous matches. Never merge solely by body and timestamp. Preserve uncertainty when identity is unclear. Keep message time and observation time distinct.
 

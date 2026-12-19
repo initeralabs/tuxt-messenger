@@ -2,7 +2,7 @@
 
 [Roadmap](../roadmap.md) · [Research background](prior-art.md)
 
-**Status · [M0 individual SMS exchange passed](m0.md) on one setup.** See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
+**[M0 passed](m0.md) on one setup.** SMS and email-addressed iMessage passed reconnect. RCS passed an individual exchange with delayed retrieval. See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
 
 ## Setup
 
@@ -29,7 +29,7 @@ Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence r
 | Outbound submission and confirmed delivery while locked | — | [Pass](m0.md) | — |
 | Inbound body and sender while phone unlocked | — | [Pass · iPad](m0.md) | — |
 | Inbound body and sender while phone locked | — | [Pass · iPad](m0.md) | — |
-| Service identified independently at destination | — | — | — |
+| Service identified independently at destination | — | — | [Pass · Android](m0.md) |
 | Unicode, multiline and negotiated size boundary | — | — | — |
 | MNS events and observed status semantics | [Partial · NewMessage](m0.md) | [Partial · NewMessage, SendingSuccess](m0.md) | [Partial · SendingSuccess](m0.md) |
 | Reconnect and recovery of offline interval | — | [Pass · two recent messages while locked](m0.md) | — |
