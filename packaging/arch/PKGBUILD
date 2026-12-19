@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MPL-2.0
+# Local preview, run makepkg from packaging/arch in the reviewed checkout.
+pkgbase=tuxt-messenger
+pkgname=(tuxt-daemon tuxt-cli)
+pkgver=0.1.0
+pkgrel=3
+arch=(x86_64)
+# GCC LTO objects in bundled SQLCipher cannot be linked by rust-lld.
+# Release binaries have no DWARF. The preview ships no manual pages.
+options=(!lto !debug !zipman)
+url='https://github.com/initeralabs/tuxt-messenger'
+license=(MPL-2.0)
+makedepends=(cargo dbus openssl python)
+
+build() {
+    cd "$startdir/../.."
+    # Match each binary's attribution graph without unifying shared features.
+    cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxtd
+    cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-cli
+    CARGO_TARGET_DIR="$srcdir/target" python3 -I -B tests/attribution.py --strict --output "$srcdir/notices"
+}
+
+package_tuxt-daemon() {
+    pkgdesc='Tuxt Messenger local Bluetooth daemon'
+    depends=(glibc gcc-libs bluez dbus openssl systemd)
+    optdepends=('gnome-keyring: one possible Secret Service provider for encrypted history')
+    license+=(BSD-3-Clause)
+    install -Dm755 "$srcdir/target/release/tuxtd" "$pkgdir/usr/bin/tuxtd"
+    install -Dm644 "$startdir/../systemd/tuxtd.service" "$pkgdir/usr/lib/systemd/user/tuxtd.service"
+    install -Dm644 "$startdir/SQLCipher.LICENSE" "$pkgdir/usr/share/licenses/tuxt-daemon/SQLCipher.LICENSE"
+    install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-daemon/LICENSE"
+    install -Dm644 "$srcdir/notices/tuxtd.txt" "$pkgdir/usr/share/licenses/tuxt-daemon/THIRD-PARTY.txt"
+    install -Dm644 "$startdir/../../docs/development/arch.md" "$pkgdir/usr/share/doc/tuxt-daemon/arch.md"
+}
+
+package_tuxt-cli() {
+    pkgdesc='Tuxt Messenger command line client'
+    depends=(glibc gcc-libs bash coreutils "tuxt-daemon=$pkgver-$pkgrel")
+    install -Dm755 "$srcdir/target/release/tuxt" "$pkgdir/usr/bin/tuxt"
+    install -Dm755 "$startdir/tuxt-setup" "$pkgdir/usr/bin/tuxt-setup"
+    install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-cli/LICENSE"
+    install -Dm644 "$srcdir/notices/tuxt.txt" "$pkgdir/usr/share/licenses/tuxt-cli/THIRD-PARTY.txt"
+}

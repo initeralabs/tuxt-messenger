@@ -48,6 +48,15 @@ async fn start(dir: &TempDir, mode: Mode, bytes: &Zeroizing<[u8; 32]>) -> Store 
         .unwrap()
 }
 
+mod routes;
+
+async fn bound_input(store: &Store) -> Observation {
+    Observation {
+        scope: bound(store).await.scope,
+        ..observation()
+    }
+}
+
 fn observation() -> Observation {
     Observation {
         scope: Scope {
@@ -59,6 +68,7 @@ fn observation() -> Observation {
         external_id: Uuid::now_v7().as_bytes().to_vec(),
         checkpoint: 1,
         evidence: Evidence {
+            suspected_group: false,
             body: token(),
             sender: Some(token()),
             alternate_sender: None,
@@ -74,7 +84,7 @@ async fn restart_recovers_message_progress_and_ordered_changes() {
     let dir = private();
     let bytes = key();
     let store = start(&dir, Mode::Create, &bytes).await;
-    let mut input = observation();
+    let mut input = bound_input(&store).await;
     input.evidence.alternate_sender = Some(token());
     let id = store.apply(input.clone()).await.unwrap();
     store.close().await.unwrap();
@@ -96,9 +106,10 @@ async fn restart_recovers_message_progress_and_ordered_changes() {
     let other = store.apply(input.clone()).await.unwrap();
     assert!(id != other);
     assert_eq!(store.checkpoint(input.scope).await.unwrap(), Some(u64::MAX));
-    let change = rx.try_recv().unwrap();
+    rx.try_recv().unwrap();
+    let change = store.next_change(1).await.unwrap().unwrap();
     assert!(change.id == other && change.sequence == 2);
-    assert!(store.next_change(1).await.unwrap() == Some(change));
+    assert!(store.next_change(2).await.unwrap().is_none());
     store.close().await.unwrap();
 }
 
@@ -106,7 +117,7 @@ async fn restart_recovers_message_progress_and_ordered_changes() {
 async fn canonical_provider_ids_only_match_in_one_scope() {
     let dir = private();
     let store = start(&dir, Mode::Create, &key()).await;
-    let mut input = observation();
+    let mut input = bound_input(&store).await;
     let numeric = 0xabu64;
     let canonical = |s: String| Handle::parse(&s).unwrap().numeric().to_be_bytes().to_vec();
     input.external_id = canonical(format!("{numeric:x}"));
@@ -115,7 +126,7 @@ async fn canonical_provider_ids_only_match_in_one_scope() {
     assert!(store.apply(input.clone()).await.unwrap() == id);
     let scope = input.scope;
     let mut ids = vec![id];
-    for variant in [
+    for (revision, variant) in [
         Scope {
             provider: Uuid::now_v7(),
             ..scope
@@ -133,11 +144,34 @@ async fn canonical_provider_ids_only_match_in_one_scope() {
             ..scope
         },
         scope,
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         input.scope = variant;
         if variant == scope {
+            store
+                .select_route(scope, revision as i64 + 1)
+                .await
+                .unwrap();
             input.external_id = canonical(format!("{:x}", u64::MAX));
         } else {
+            // Exercise all four identity dimensions below the device
+            // registry, whose public selector requires a unique device.
+            store
+                .call(move |db| {
+                    db.execute(
+                        "INSERT INTO route(scope,locator) VALUES (?,?)",
+                        rusqlite::params![records::scope_key(variant), token()],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            store
+                .select_route(variant, revision as i64 + 1)
+                .await
+                .unwrap();
             assert!(store.checkpoint(variant).await.unwrap().is_none());
         }
         let new = store.apply(input.clone()).await.unwrap();
@@ -153,7 +187,7 @@ async fn enrichment_and_first_conflict_each_publish_once() {
     let bytes = key();
     let store = start(&dir, Mode::Create, &bytes).await;
     let mut rx = store.subscribe();
-    let mut input = observation();
+    let mut input = bound_input(&store).await;
     let mut partial = input.clone();
     partial.evidence.sender = None;
     let id = store.apply(partial).await.unwrap();
@@ -166,7 +200,8 @@ async fn enrichment_and_first_conflict_each_publish_once() {
         store.apply(input.clone()).await.unwrap();
     }
     for sequence in 1..=3 {
-        assert!(rx.try_recv().unwrap() == Change { sequence, id });
+        rx.try_recv().unwrap();
+        assert!(store.next_change(sequence - 1).await.unwrap() == Some(Change { sequence, id }));
     }
     assert!(rx.try_recv().is_err());
     store.close().await.unwrap();
@@ -183,7 +218,7 @@ async fn deferred_constraint_aborts_commit_without_publication() {
     let bytes = key();
     let store = start(&dir, Mode::Create, &bytes).await;
     let mut rx = store.subscribe();
-    let input = observation();
+    let input = bound_input(&store).await;
     store.call(|db| {
         db.execute_batch("CREATE TABLE fault(id BLOB REFERENCES messages(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER fail AFTER INSERT ON changes BEGIN INSERT INTO fault VALUES(zeroblob(16)); END;")?;
@@ -230,7 +265,7 @@ async fn unavailable_and_wrong_keys_never_replace_history() {
         if mode == Mode::Create {
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
             let store = start(&dir, mode, &bytes).await;
-            store.apply(observation()).await.unwrap();
+            store.apply(bound_input(&store).await).await.unwrap();
             store.close().await.unwrap();
         }
     }
@@ -303,6 +338,12 @@ async fn crash_recovery_and_plaintext_scan() {
     if std::env::var_os("TUXT_CRASH_TEST").is_some() {
         interrupt_migration().await;
     }
+    for version in [2, 3] {
+        crash_and_retry(version).await;
+    }
+}
+
+async fn crash_and_retry(version: i32) {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -310,13 +351,16 @@ async fn crash_recovery_and_plaintext_scan() {
     let dir = private();
     let bytes = key();
     let marker = token();
+    if version == 2 {
+        routes::before_crash(dir.path(), &Key(bytes.clone()), &marker);
+    }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "tests::crash_recovery_and_plaintext_scan",
             "--nocapture",
         ])
-        .env("TUXT_CRASH_TEST", "1")
+        .env("TUXT_CRASH_TEST", version.to_string())
         .env("SQLITE_TMPDIR", dir.path())
         .env("TMPDIR", dir.path())
         .current_dir(dir.path())
@@ -344,10 +388,42 @@ async fn crash_recovery_and_plaintext_scan() {
             > 512
     );
     inspect(dir.path(), marker.as_bytes(), bytes.as_ref());
+    if version == 2 {
+        let db = open::keyed(&dir.path().join("history.db"), &Key(bytes.clone())).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+                .unwrap(),
+            2
+        );
+        assert!(
+            db.prepare("SELECT 1 FROM outbox WHERE status='submitting' AND (SELECT count(*) FROM changes)=2")
+                .unwrap().exists([]).unwrap()
+        );
+        assert!(
+            db.prepare("SELECT singleton FROM route")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
     let store = start(&dir, Mode::Existing, &bytes).await;
     let change = store.next_change(0).await.unwrap().unwrap();
     let saved = store.message(change.id).await.unwrap().unwrap();
     assert!(saved.original.body == marker && saved.original.sender.as_ref() == Some(&marker));
+    if version == 2 {
+        let id = store.next_change(1).await.unwrap().unwrap().id;
+        assert!(store.next_change(2).await.unwrap() == Some(Change { sequence: 3, id }));
+        let scope = store.route().await.unwrap().unwrap().scope;
+        let page = store.snapshot(scope, String::new(), 10).await.unwrap();
+        assert!(
+            page.sequence == 3
+                && page
+                    .rows
+                    .iter()
+                    .any(|r| r.id == id && r.outbound == Some(SendStatus::Unknown))
+        );
+        assert!(!store.claim(id, scope).await.unwrap());
+    }
     store.close().await.unwrap();
     inspect(dir.path(), marker.as_bytes(), bytes.as_ref());
 }
@@ -360,6 +436,18 @@ async fn interrupt_migration() -> ! {
     let mut marker = String::new();
     std::io::stdin().read_to_string(&mut marker).unwrap();
     assert_eq!(marker.len(), 36);
+    if std::env::var("TUXT_CRASH_TEST").unwrap() == "2" {
+        let mut db = open::keyed(&dir.join("history.db"), &Key(bytes)).unwrap();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(include_str!("003.sql")).unwrap();
+        tx.execute_batch(include_str!("004.sql")).unwrap();
+        tx.pragma_update(None, "user_version", 4).unwrap();
+        outbox::recover(&tx).unwrap();
+        tx.cache_flush().unwrap();
+        std::process::exit(73)
+    }
     let store = Store::open(
         dir.clone(),
         Mode::Create,
@@ -367,7 +455,7 @@ async fn interrupt_migration() -> ! {
     )
     .await
     .unwrap();
-    let mut input = observation();
+    let mut input = bound_input(&store).await;
     input.evidence.body = marker.clone();
     input.evidence.sender = Some(marker.clone());
     input.external_id = marker.as_bytes().to_vec();
@@ -396,7 +484,7 @@ async fn interrupt_migration() -> ! {
         .call(|db| {
             db.execute_batch(
                 "PRAGMA journal_mode=DELETE;
-            BEGIN IMMEDIATE; DROP TABLE evidence; PRAGMA user_version=3;",
+            BEGIN IMMEDIATE; DROP TABLE evidence; PRAGMA user_version=5;",
             )?;
             db.cache_flush()?;
             Ok(())
@@ -414,7 +502,7 @@ async fn unknown_schema_is_left_in_place() {
     let store = start(&dir, Mode::Create, &bytes).await;
     store
         .call(|db| {
-            db.pragma_update(None, "user_version", 3)?;
+            db.pragma_update(None, "user_version", 5)?;
             Ok(())
         })
         .await
@@ -436,7 +524,7 @@ async fn unknown_schema_is_left_in_place() {
 async fn concurrent_replays_serialize_and_keep_one_event() {
     let dir = private();
     let store = start(&dir, Mode::Create, &key()).await;
-    let input = observation();
+    let input = bound_input(&store).await;
     let mut replay = input.clone();
     replay.checkpoint += 1;
     let (first, second) = tokio::join!(store.apply(input.clone()), store.apply(replay));

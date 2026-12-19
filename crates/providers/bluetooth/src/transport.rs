@@ -2,18 +2,40 @@
 
 //! BlueZ transport and MNS advertisement adapted from the MPL-2.0 M1 runner.
 use super::*;
+use crate::sdp::Service;
 use bluer::{
     AdapterEvent,
     rfcomm::{Profile, ProfileHandle, ReqError, Role, Security, SecurityLevel, Socket, SocketAddr},
 };
-use bluesdp::{Uuid16, query_rfcomm_channel};
 use futures::StreamExt;
 use tuxt_obex::session::Limits;
 
-async fn open(addr: Address, profile: Uuid16) -> Result<Stream> {
+async fn discover(addr: Address, service: Service, budget: Duration) -> Result<Option<u8>> {
+    use bluer::{AddressType, l2cap};
+    timeout(budget, async {
+        let peer = l2cap::SocketAddr::new(addr, AddressType::BrEdr, 1);
+        let socket = l2cap::SeqPacket::connect(peer).await.map_err(|_| Error)?;
+        let socket = &socket;
+        sdp::query(service, |packet| async move {
+            if socket.send(&packet).await.map_err(|_| Error)? != packet.len() {
+                return Err(Error);
+            }
+            // One extra byte makes oversized, truncated packets detectable.
+            let mut reply = vec![0; sdp::MAX_PACKET + 1];
+            let size = socket.recv(&mut reply).await.map_err(|_| Error)?;
+            reply.truncate(size);
+            Ok(reply)
+        })
+        .await
+    })
+    .await
+    .map_err(|_| Error)?
+}
+
+async fn open(addr: Address, profile: Service) -> Result<Stream> {
     let mut channel = None;
     for _ in 0..4 {
-        if let Ok(Some(n)) = query_rfcomm_channel(&addr.to_string(), profile).await {
+        if let Ok(Some(n)) = discover(addr, profile, Duration::from_secs(5)).await {
             channel = Some(n);
             break;
         }
@@ -41,7 +63,7 @@ fn trusted_stream(stream: &Stream, expected: Address) -> bool {
 
 async fn open_secure(
     addr: Address,
-    profile: Uuid16,
+    profile: Service,
 ) -> std::result::Result<Stream, InboxCheckError> {
     let stream = open(addr, profile)
         .await
@@ -80,7 +102,12 @@ async fn register(session: &bluer::Session) -> Result<ProfileHandle> {
     session.register_profile(p).await.map_err(|_| Error)
 }
 
-async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> Result<()> {
+async fn pair_or_reuse(
+    session: &bluer::Session,
+    phone: Address,
+    pair: bool,
+    status: &watch::Sender<Status>,
+) -> Result<bluer::Device> {
     let adapter = session.default_adapter().await.map_err(|_| Error)?;
     if !adapter.is_powered().await.map_err(|_| Error)? {
         return Err(Error);
@@ -88,9 +115,10 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
     let device = adapter.device(phone).map_err(|_| Error)?;
     if device.is_paired().await.unwrap_or(false) {
         return if device.is_blocked().await.map_err(|_| Error)? {
+            status.send_modify(|s| s.deny(Denial::Blocked));
             Err(Error)
         } else {
-            Ok(())
+            Ok(device)
         };
     }
     if !pair {
@@ -101,13 +129,14 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
     while let Some(event) = discovery.next().await {
         if matches!(event,AdapterEvent::DeviceAdded(addr) if addr==phone) {
             if device.is_blocked().await.map_err(|_| Error)? {
+                status.send_modify(|s| s.deny(Denial::Blocked));
                 return Err(Error);
             }
             if !device.is_paired().await.map_err(|_| Error)? {
                 device.pair().await.map_err(|_| Error)?;
             }
             if device.is_paired().await.map_err(|_| Error)? {
-                return Ok(());
+                return Ok(device);
             }
             break;
         }
@@ -115,10 +144,106 @@ async fn pair_or_reuse(session: &bluer::Session, phone: Address, pair: bool) -> 
     Err(Error)
 }
 
+pub(super) fn classify_access(
+    status: &watch::Sender<Status>,
+    error: tuxt_map::Error,
+    stage: Denial,
+) -> Error {
+    use tuxt_obex::Error::Refused;
+    let reason = match error {
+        tuxt_map::Error::Obex(Refused(0xc1 | 0xc3)) => stage,
+        tuxt_map::Error::Navigation(_, Refused(0xc1 | 0xc3)) => Denial::Navigation,
+        _ => return Error,
+    };
+    status.send_modify(|s| s.deny(reason));
+    Error
+}
+
+// Keep the advertisement alive after a failed pairing or MAP handshake,
+// but never reuse it on retry. BlueZ may have restarted without closing
+// the local request stream. Release the fixed channel before registering.
+pub(super) async fn renew_profile<S, P>(
+    pending: &mut Option<P>,
+    register: impl Future<Output = Result<(S, P)>>,
+) -> Result<S> {
+    pending.take();
+    let (session, profile) = register.await?;
+    *pending = Some(profile);
+    Ok(session)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Readiness {
+    Disconnected,
+    Resolving,
+    Ready,
+}
+
+// Give BlueZ a head start after a reboot without sleeping in the actor.
+// The direct MAP SDP query does not depend on BlueZ's discovery cache.
+const DISCOVERY_GRACE: Duration = Duration::from_secs(30);
+
+fn sample(status: &watch::Sender<Status>, result: Result<Readiness>) -> Result<Readiness> {
+    if result != Ok(Readiness::Resolving) {
+        status.send_modify(|s| s.resolving_since = None);
+        return result;
+    }
+    let now = tokio::time::Instant::now();
+    let since = status.borrow().resolving_since;
+    match since {
+        None => {
+            status.send_modify(|s| s.resolving_since = Some(now));
+            Err(Error)
+        }
+        Some(start) if now.duration_since(start) < DISCOVERY_GRACE => Err(Error),
+        Some(_) => Ok(Readiness::Resolving),
+    }
+}
+
+pub(super) async fn recovery_transport<S, F: Future<Output = Result<Readiness>>>(
+    mode: ConnectMode,
+    status: &watch::Sender<Status>,
+    mut readiness: impl FnMut() -> F,
+    open_secure_map: impl Future<Output = Result<S>>,
+) -> Result<S> {
+    if mode != ConnectMode::Recovery {
+        return open_secure_map.await;
+    }
+    // A disconnected bond may come up during SDP. Require a connected,
+    // paired, unblocked device again after the peer-verified secure open.
+    let before = sample(status, readiness().await)?;
+    if before == Readiness::Resolving {
+        status.send_modify(|s| s.unresolved_probe = true);
+    }
+    let stream = open_secure_map.await?;
+    // SDP/RFCOMM may be keeping the newly restored link alive. Dropping
+    // this stream on the first unresolved sample can reset discovery on
+    // every attempt. Keep it within the existing opening timeout, without
+    // sending OBEX until resolution or expiry of the grace period.
+    let mut after = readiness().await;
+    if before == Readiness::Disconnected && after == Ok(Readiness::Resolving) {
+        let start = tokio::time::Instant::now();
+        status.send_modify(|s| {
+            s.resolving_since = Some(start);
+            s.waiting_on_stream = true;
+        });
+        while after == Ok(Readiness::Resolving) && start.elapsed() < DISCOVERY_GRACE {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            after = readiness().await;
+        }
+    }
+    if sample(status, after)? == Readiness::Disconnected
+        || status.borrow().slept_since_open(suspend_time())
+    {
+        return Err(Error);
+    }
+    Ok(stream)
+}
+
 pub(super) async fn connect(
     locator: String,
     scope: Scope,
-    pair: bool,
+    mode: ConnectMode,
     generation: u64,
     events: mpsc::Sender<mns::Event>,
     status: watch::Sender<Status>,
@@ -128,28 +253,47 @@ pub(super) async fn connect(
     if phone == Address::any() || !phone.to_string().eq_ignore_ascii_case(&locator) {
         return Err(Error);
     }
-    let session = bluer::Session::new().await.map_err(|_| Error)?;
-    // Permission can be denied before MAP connects. Keep MNS advertised
-    // while the user enables notifications and explicitly reconnects.
-    if pending.is_none() {
-        *pending = Some(register(&session).await?);
-    }
-    pair_or_reuse(&session, phone, pair).await?;
+    let session = renew_profile(pending, async {
+        let session = bluer::Session::new().await.map_err(|_| Error)?;
+        let profile = register(&session).await?;
+        Ok((session, profile))
+    })
+    .await?;
+    let device = pair_or_reuse(&session, phone, mode == ConnectMode::Pair, &status).await?;
     status.send_modify(|s| s.paired = true);
-    let mut client = Client::connect(
-        open_secure(phone, Uuid16::MAP).await.map_err(|_| Error)?,
-        Limits::default(),
-        Mailbox::Inbox,
+    let stream = recovery_transport(
+        mode,
+        &status,
+        || async {
+            if device.is_blocked().await.map_err(|_| Error)? {
+                status.send_modify(|s| s.deny(Denial::Blocked));
+                return Err(Error);
+            }
+            if !device.is_paired().await.map_err(|_| Error)? {
+                return Err(Error);
+            }
+            if !device.is_connected().await.map_err(|_| Error)? {
+                return Ok(Readiness::Disconnected);
+            }
+            if device.is_services_resolved().await.map_err(|_| Error)? {
+                Ok(Readiness::Ready)
+            } else {
+                Ok(Readiness::Resolving)
+            }
+        },
+        async { open_secure(phone, Service::Map).await.map_err(|_| Error) },
     )
-    .await
-    .map_err(|_| Error)?;
+    .await?;
+    let mut client = Client::connect(stream, Limits::default(), Mailbox::Inbox)
+        .await
+        .map_err(|e| classify_access(&status, e, Denial::Handshake))?;
     let lost = Arc::new(AtomicBool::new(false));
     let listener = tokio::spawn(listen(
         pending.take().ok_or(Error)?,
         phone,
         generation,
         events,
-        status,
+        status.clone(),
         lost.clone(),
     ));
     // The guard also aborts the listener if notification registration times out.
@@ -161,7 +305,10 @@ pub(super) async fn connect(
         listener,
         lost,
     };
-    client.notifications(true).await.map_err(|_| Error)?;
+    client
+        .notifications(true)
+        .await
+        .map_err(|e| classify_access(&status, e, Denial::Notifications))?;
     link.client = Some(client);
     Ok(link)
 }
@@ -207,7 +354,7 @@ async fn listen(
 }
 
 pub(super) async fn contacts(phone: Address) -> Result<Vec<(String, String)>> {
-    let stream = open_secure(phone, Uuid16::PBAP).await.map_err(|_| Error)?;
+    let stream = open_secure(phone, Service::Pbap).await.map_err(|_| Error)?;
     let snapshot = tuxt_pbap::pull(stream, Limits::default(), Default::default())
         .await
         .map_err(|_| Error)?;
@@ -338,7 +485,7 @@ async fn open_probe(device: &bluer::Device) -> std::result::Result<Stream, Inbox
     {
         return Err(InboxCheckError::Peer);
     }
-    open_secure(address, Uuid16::MAP).await
+    open_secure(address, Service::Map).await
 }
 
 async fn probe_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(

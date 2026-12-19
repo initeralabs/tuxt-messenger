@@ -2,7 +2,7 @@
 
 [Project guide](../../README.md) · [Roadmap](../roadmap.md)
 
-Accepted during initial design on 2026-12-18. These decisions constrain the first implementation. A future change should cite the decision it supersedes, the evidence and the migration impact.
+Decisions 001–014 date from the initial design on 2026-12-18. Decision 015 records the M3 exit choice. A future change should cite the decision it supersedes, the evidence and the migration impact.
 
 | ID | Decision | Rationale and consequence |
 | --- | --- | --- |
@@ -17,13 +17,14 @@ Accepted during initial design on 2026-12-18. These decisions constrain the firs
 | 009 | Multiple configured phones, one active | Keep storage and pending actions scoped to the selected phone. Defer concurrent radios and routing. |
 | 010 | Explicit delayed send and conservative group behavior | No silent retries after uncertain outcomes. Detected groups stay read-only until addressing and delivery are proven. |
 | 011 | Arch and Omarchy first, modular packages and metapackage | CLI precedes GUI, then TUI. Support integrated and existing pairing. Background login service defaults on after setup with opt-out. |
-| 012 | Classic adaptive layout with manual collapse | System fonts, configurable shortcuts, Vim option, live Omarchy palettes and penguin speech-bubble mark. Compare GTK4 and Iced before committing. |
+| 012 | Classic adaptive layout with manual collapse | System fonts, configurable shortcuts, Vim option, live Omarchy palettes and penguin speech-bubble mark. See decision 015 for the toolkit. |
 | 013 | Initial permissive licensing proposal (superseded by 014) | Allowed closed distribution of changes to Tuxt itself. |
 | 014 | [MPL-2.0](../../LICENSE) without a CLA | Keep distributed improvements to covered files available to recipients while allowing commercial extensions in separate files. The same terms apply to maintainers and other users. This replaces 013 before the first release. |
+| 015 | [GTK4 with Rust bindings for M4](toolkit-preview.md#decision-015) | The GTK4 fixture exposed accessible controls, focus and status events and handled Hangul composition. Keep GTK dependencies confined to the desktop frontend. |
 
 ## Still open
 
 - **M1** tests the [M0 observations](../research/m0.md) against the simulator and reusable protocols. Handle lifetime, inbox retention, routing and device coverage remain [open](../research/hardware.md).
 - **M2–M3** define the final wire schema, grant mechanism, database recovery options and event retention. See [privacy](../architecture/privacy.md).
-- **Before M4** choose a GUI toolkit using the [prototype criteria](../product/design.md). Finish icon artwork after size and contrast tests.
+- **M4** verify [desktop accessibility](toolkit-accessibility.md) with spoken output and physical input. Finish icon artwork after size and contrast tests.
 - **Later** choose a provider only after establishing a reliable group send path and reviewing account, licensing and operational implications.

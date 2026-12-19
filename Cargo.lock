@@ -1366,8 +1366,8 @@ name = "tuxt-bluetooth"
 version = "0.1.0"
 dependencies = [
  "bluer",
- "bluesdp",
  "futures",
+ "rustix",
  "tokio",
  "tuxt-core",
  "tuxt-map",
@@ -1492,6 +1492,7 @@ dependencies = [
  "tuxt-client",
  "tuxt-core",
  "tuxt-storage",
+ "zbus",
  "zeroize",
 ]
 

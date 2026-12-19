@@ -9,6 +9,7 @@ use tuxt_storage::{Contact, Route, SendRequest};
 pub trait Phone: Send + Sync {
     fn status(&self) -> Status;
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error>;
+    async fn recover(&self, route: &Route) -> Result<(), Error>;
     async fn disconnect(&self) -> Result<(), Error>;
     async fn contacts(&self) -> Result<Vec<Contact>, Error>;
     async fn submit(&self, request: SendRequest, guard: tuxt_bluetooth::DispatchGuard) -> Outcome;
@@ -22,6 +23,11 @@ impl Phone for Provider {
 
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
         self.connect(route.locator.clone(), route.scope, pair)
+            .await
+            .map_err(|_| Error::Offline)
+    }
+    async fn recover(&self, route: &Route) -> Result<(), Error> {
+        self.recover(route.locator.clone(), route.scope)
             .await
             .map_err(|_| Error::Offline)
     }

@@ -117,17 +117,124 @@ async fn submission_ack_survives_failed_navigation_and_lost_ack_is_unknown() {
             let mut link = link(io).await;
             let recipient = format!("{}@example.invalid", Uuid::now_v7());
             let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            let (updates, status) = watch::channel(Status::default());
             assert_eq!(
-                link.submit(attempt, Box::pin(async { true })).await,
+                link.submit(attempt, Box::pin(async { true }), &updates)
+                    .await,
                 if acknowledge {
                     Outcome::Accepted
                 } else {
                     Outcome::Unknown
                 }
             );
+            assert!(!status.borrow().permission_required);
             assert!(link.client.is_none());
         };
         tokio::join!(desktop, server);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn put_access_denial_drops_the_link_but_other_rejections_allow_navigation() {
+    for code in [0xc1, 0xc3, 0xc4] {
+        let denied = matches!(code, 0xc1 | 0xc3);
+        let (io, peer) = duplex(128);
+        let server = async move {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for _ in 0..2 {
+                expect(&mut peer, 0x85, &[]).await;
+            }
+            assert_eq!(peer.read().await.unwrap().code, 0x82);
+            peer.write(code, &[]).await.unwrap();
+            if denied {
+                assert!(peer.read().await.is_err());
+            } else {
+                for _ in 0..2 {
+                    expect(&mut peer, 0x85, &[]).await;
+                }
+            }
+        };
+        let desktop = async move {
+            let mut link = link(io).await;
+            let (updates, status) = watch::channel(Status {
+                scope: Some(link.scope),
+                map: true,
+                ..Status::default()
+            });
+            let recipient = format!("{}@example.invalid", Uuid::now_v7());
+            let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            assert_eq!(
+                link.submit(attempt, Box::pin(async { true }), &updates)
+                    .await,
+                Outcome::Failed
+            );
+            assert_eq!(link.client.is_none(), denied);
+            assert_eq!(status.borrow().denied_for(link.scope), denied);
+            assert_eq!(
+                status.borrow().denial_stage(),
+                denied.then_some("submission")
+            );
+            assert!(!status.borrow().denied_for(scope()));
+        };
+        tokio::join!(desktop, server);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn submission_navigation_denials_stop_recovery_without_changing_delivery_evidence() {
+    for step in 0..4 {
+        for refusal in [Some(0xc1), Some(0xc3), Some(0xc4), None] {
+            let (io, peer) = duplex(128);
+            let server = async move {
+                let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+                handshake(&mut peer).await;
+                for index in 0..=step {
+                    if index == 2 {
+                        let digit = format!("{:x}", 7).as_bytes()[0];
+                        expect(&mut peer, 0x82, &[1, 0, 7, 0, digit, 0, 0]).await;
+                    }
+                    assert_eq!(peer.read().await.unwrap().code, 0x85);
+                    if index < step {
+                        peer.write(0xa0, &[]).await.unwrap();
+                    } else if let Some(code) = refusal {
+                        peer.write(code, &[]).await.unwrap();
+                    }
+                }
+                // Timeout or refusal consumes the session. No further PUT is allowed.
+                assert!(peer.read().await.is_err());
+            };
+            let desktop = async move {
+                let mut link = link(io).await;
+                let (updates, status) = watch::channel(Status {
+                    scope: Some(link.scope),
+                    map: true,
+                    ..Status::default()
+                });
+                let recipient = format!("{}@example.invalid", Uuid::now_v7());
+                let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+                let result = link
+                    .submit(attempt, Box::pin(async { true }), &updates)
+                    .await;
+                assert_eq!(
+                    result,
+                    if step < 2 {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Accepted
+                    }
+                );
+                assert!(link.client.is_none());
+                let denied = matches!(refusal, Some(0xc1 | 0xc3));
+                assert_eq!(status.borrow().denied_for(link.scope), denied);
+                assert_eq!(
+                    status.borrow().denial_stage(),
+                    denied.then_some("navigation")
+                );
+                assert!(!status.borrow().denied_for(scope()));
+            };
+            tokio::join!(desktop, server);
+        }
     }
 }
 
@@ -151,7 +258,12 @@ async fn scan_to_scoped_observation_preserves_disagreement() {
         let page = format!(
             "<MAP-msg-listing><msg handle='{id:02X}' sender_addressing='{first}'/></MAP-msg-listing>"
         );
-        for xml in [&page, "<MAP-msg-listing/>", &page, &page] {
+        // Only the first scan page carries recipient evidence.
+        let initial = page.replace(
+            "/>",
+            &format!(" recipient_addressing='{first}&#59;{second}'/>"),
+        );
+        for xml in [&initial, "<MAP-msg-listing/>", &page, &page] {
             get(&mut peer, xml).await;
         }
         let message = format!(
@@ -165,11 +277,14 @@ async fn scan_to_scoped_observation_preserves_disagreement() {
         let (tx, mut rx) = mpsc::channel(1);
         assert!(!inbox::sync(&mut link, &tx, None).await.unwrap());
         let Event::Observation {
+            live,
             generation,
             observation,
         } = rx.try_recv().unwrap();
+        assert!(!live);
         assert!(generation == 1 && observation.scope == link.scope);
         assert!(observation.external_id == id.to_be_bytes());
+        assert!(observation.evidence.suspected_group);
         assert!(observation.evidence.sender.as_ref() == Some(&second));
         assert!(observation.evidence.alternate_sender.as_ref() == Some(&first));
         assert!(
@@ -190,6 +305,43 @@ fn bounded_contact_expansion() {
         }],
     };
     assert!(transport::expand(snapshot).is_err());
+}
+
+#[tokio::test]
+async fn supplemental_listing_falls_back_only_on_unsupported_requests() {
+    for code in [0xc0, 0xd1, 0xc1, 0xc3] {
+        let (io, peer) = duplex(128);
+        let server = async {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for _ in 0..2 {
+                get(&mut peer, "<MAP-msg-listing/>").await;
+            }
+            let request = peer.read().await.unwrap();
+            assert!(request.payload.ends_with(&[16, 4, 0, 0, 0, 0x28]));
+            peer.write(code, &[]).await.unwrap();
+            if matches!(code, 0xc0 | 0xd1) {
+                let request = peer.read().await.unwrap();
+                assert!(request.payload.ends_with(&[16, 4, 0, 0, 0, 0x1f]));
+                let body = b"<MAP-msg-listing/>";
+                let mut end = vec![0x49, 0, (body.len() + 3) as u8];
+                end.extend(body);
+                peer.write(0xa0, &end).await.unwrap();
+            }
+        };
+        let desktop = async {
+            let mut link = link(io).await;
+            let (tx, _rx) = mpsc::channel(1);
+            let result = inbox::sync(&mut link, &tx, None).await;
+            match code {
+                0xc0 | 0xd1 => assert!(matches!(result, Ok(false))),
+                _ => assert!(
+                    matches!(result, Err(tuxt_map::Error::Obex(tuxt_obex::Error::Refused(c))) if c==code)
+                ),
+            }
+        };
+        tokio::join!(server, desktop);
+    }
 }
 
 #[tokio::test]
@@ -280,7 +432,9 @@ async fn guard_denial_or_timeout_after_navigation_writes_no_put() {
                 }
                 false
             });
-            assert_eq!(link.submit(attempt, guard).await, Outcome::Failed);
+            let (updates, status) = watch::channel(Status::default());
+            assert_eq!(link.submit(attempt, guard, &updates).await, Outcome::Failed);
+            assert!(!status.borrow().permission_required);
             assert!(link.client.is_none());
         };
         tokio::join!(desktop, server);
@@ -544,5 +698,276 @@ fn callback_loss_during_scan_needs_a_fresh_pass() {
         assert!(status.borrow().gap);
         finish_scan(&updates, &lost, true, false);
         assert!(!status.borrow().gap);
+    }
+}
+
+#[test]
+fn resume_invalidates_profiles_and_generation_guard_before_the_next_poll() {
+    let route = scope();
+    let status = Status {
+        scope: Some(route),
+        map: true,
+        pbap: true,
+        mns: true,
+        generation: 5,
+        suspend_time: Duration::from_secs(100),
+        ..Default::default()
+    };
+    assert!(
+        status
+            .after_sleep(Duration::from_millis(100001))
+            .current(5, route)
+    );
+    // A listener can already be ready while MAP registration is pending.
+    let opening = Status {
+        map: false,
+        ..status
+    };
+    assert!(!opening.slept_since_open(Duration::from_millis(100001)));
+    assert!(opening.slept_since_open(Duration::from_millis(100200)));
+    assert!(!opening.after_sleep(Duration::from_millis(100200)).mns);
+    let resumed = status.after_sleep(Duration::from_millis(100200));
+    assert!(!resumed.current(5, route));
+    assert!(resumed.gap && !resumed.mns && !resumed.pbap && !resumed.map);
+}
+
+#[tokio::test]
+async fn failed_map_keeps_advertisement_only_until_retry() {
+    let mut pending = None;
+    let (first, mut closed) = oneshot::channel::<()>();
+    transport::renew_profile(&mut pending, async { Ok(((), first)) })
+        .await
+        .unwrap();
+    // A failed MAP handshake leaves the profile in the actor.
+    assert!(matches!(
+        closed.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    // Even if BlueZ is unavailable on retry, the old handle must be gone.
+    assert!(
+        transport::renew_profile(&mut pending, async {
+            assert!(matches!(
+                closed.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+            Err::<((), _), _>(Error)
+        })
+        .await
+        .is_err()
+    );
+    assert!(pending.is_none());
+    let (next, received) = oneshot::channel::<()>();
+    transport::renew_profile(&mut pending, async { Ok(((), next)) })
+        .await
+        .unwrap();
+    pending.take().unwrap().send(()).unwrap();
+    received.await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_preserves_scoped_access_denial_for_recovery() {
+    let saved = scope();
+    let (commands, queue) = mpsc::channel(1);
+    let (updates, status) = watch::channel(Status {
+        scope: Some(saved),
+        permission_required: true,
+        denial: Some(Denial::Listing),
+        gap: true,
+        ..Default::default()
+    });
+    let (events, _rx) = mpsc::channel(1);
+    let actor = tokio::spawn(run(queue, updates, events));
+    let provider = Provider { commands, status };
+    provider.disconnect().await.unwrap();
+    let state = provider.status();
+    assert!(state.permission_required && state.gap && !state.map);
+    assert!(state.scope == Some(saved));
+    assert!(provider.recover(String::new(), saved).await.is_err());
+    assert_eq!(provider.status().generation(), state.generation());
+    assert_eq!(provider.status().denial_stage(), Some("listing"));
+    // An explicit attempt can clear it. An invalid locator keeps this offline.
+    assert!(provider.connect(String::new(), saved, false).await.is_err());
+    assert!(!provider.status().permission_required);
+    assert_eq!(provider.status().denial_stage(), None);
+    drop(provider);
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_defers_unresolved_services_before_and_after_transport_open() {
+    use transport::{Readiness::*, recovery_transport};
+    for (before, after, opened, allowed) in [
+        (Ok(Resolving), Ok(Ready), false, false),
+        (Err(Error), Ok(Ready), false, false),
+        (Ok(Disconnected), Ok(Disconnected), true, false),
+        (Ok(Ready), Err(Error), true, false),
+        (Ok(Ready), Ok(Resolving), true, false),
+        (Ok(Disconnected), Ok(Ready), true, true),
+        (Ok(Ready), Ok(Ready), true, true),
+    ] {
+        let (status, _) = watch::channel(Status {
+            suspend_time: suspend_time(),
+            ..Default::default()
+        });
+        let mut samples = [before, after].into_iter();
+        let mut attempted = false;
+        let result = recovery_transport(
+            ConnectMode::Recovery,
+            &status,
+            || std::future::ready(samples.next().unwrap()),
+            async {
+                attempted = true;
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(attempted, opened);
+        assert_eq!(result.is_ok(), allowed);
+    }
+    for mode in [ConnectMode::Pair, ConnectMode::Explicit] {
+        assert!(
+            recovery_transport(
+                mode,
+                &watch::channel(Status::default()).0,
+                || std::future::ready(Err(Error)),
+                async { Ok(()) }
+            )
+            .await
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn only_explicit_access_refusals_set_a_scoped_denial() {
+    use tuxt_map::Error::{Navigation, Obex};
+    use tuxt_obex::Error::{Refused, Timeout};
+    let saved = scope();
+    for (error, stage, expected) in [
+        (Obex(Refused(0xc1)), Denial::Handshake, Some("handshake")),
+        (
+            Navigation(1, Refused(0xc3)),
+            Denial::Handshake,
+            Some("navigation"),
+        ),
+        (
+            Obex(Refused(0xc3)),
+            Denial::Notifications,
+            Some("notifications"),
+        ),
+        (Obex(Refused(0xc1)), Denial::Listing, Some("listing")),
+        (Obex(Refused(0xc0)), Denial::Listing, None),
+        (Obex(Refused(0xd3)), Denial::Handshake, None),
+        (Navigation(0, Refused(0xc4)), Denial::Handshake, None),
+        (Obex(Timeout), Denial::Handshake, None),
+    ] {
+        let (updates, state) = watch::channel(Status {
+            scope: Some(saved),
+            ..Default::default()
+        });
+        transport::classify_access(&updates, error, stage);
+        assert_eq!(state.borrow().denial_stage(), expected);
+        assert_eq!(state.borrow().denied_for(saved), expected.is_some());
+        assert!(!state.borrow().denied_for(scope()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_cache_has_bounded_grace_and_still_requires_secure_map() {
+    use transport::{Readiness::*, recovery_transport};
+    let saved = scope();
+    let mode = ConnectMode::Recovery;
+    let sleep = suspend_time();
+    let (status, _) = watch::channel(Status::default().opening(saved, 1, mode, sleep));
+    for elapsed in [0, 29] {
+        tokio::time::advance(Duration::from_secs(elapsed)).await;
+        let result: Result<()> =
+            recovery_transport(mode, &status, || std::future::ready(Ok(Resolving)), async {
+                panic!("transport opened during discovery grace")
+            })
+            .await;
+        assert!(result.is_err());
+        let previous = *status.borrow();
+        status.send_replace(previous.opening(saved, previous.generation + 1, mode, sleep));
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let waiting = *status.borrow();
+    assert!(waiting.resolving_since.is_some());
+    assert!(!waiting.unresolved_probe);
+    for (scope, action, sleep) in [
+        (scope(), mode, Duration::ZERO),
+        (saved, ConnectMode::Explicit, Duration::ZERO),
+        (saved, mode, sleep + Duration::from_secs(2)),
+    ] {
+        assert!(
+            waiting
+                .opening(scope, 4, action, sleep)
+                .resolving_since
+                .is_none()
+        );
+    }
+    let unresolved = || std::future::ready(Ok(Resolving));
+    assert!(
+        recovery_transport(mode, &status, unresolved, async { Err::<(), _>(Error) })
+            .await
+            .is_err()
+    );
+    assert!(status.borrow().unresolved_probe);
+    assert!(
+        !status
+            .borrow()
+            .opening(saved, 4, mode, Duration::ZERO)
+            .unresolved_probe
+    );
+    for after in [Err(Error), Ok(Disconnected), Ok(Ready), Ok(Resolving)] {
+        status.send_replace(waiting);
+        let mut samples = [Ok(Resolving), after].into_iter();
+        let result = recovery_transport(
+            mode,
+            &status,
+            || std::future::ready(samples.next().unwrap()),
+            async { Ok(()) },
+        )
+        .await;
+        assert_eq!(result.is_ok(), matches!(after, Ok(Ready | Resolving)));
+        assert!(samples.next().is_none());
+        let state = *status.borrow();
+        assert_eq!(state.resolving_since.is_some(), after == Ok(Resolving));
+        assert!(state.gap && !state.map && !state.mns && !state.permission_required);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn adapter_recovery_keeps_one_secure_stream_until_discovery_settles() {
+    use transport::{Readiness::*, recovery_transport};
+    for (next, seconds, allowed) in [
+        (Ok(Ready), 1, true),
+        (Ok(Resolving), 30, true),
+        (Ok(Disconnected), 1, false),
+        (Err(Error), 1, false),
+    ] {
+        let (status, _) = watch::channel(Status::default().opening(
+            scope(),
+            1,
+            ConnectMode::Recovery,
+            suspend_time(),
+        ));
+        let start = tokio::time::Instant::now();
+        let mut samples = [Ok(Disconnected), Ok(Resolving)].into_iter();
+        let (stream, mut peer) = duplex(1);
+        let result = recovery_transport(
+            ConnectMode::Recovery,
+            &status,
+            || std::future::ready(samples.next().unwrap_or(next)),
+            async { Ok(stream) },
+        )
+        .await;
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
+        assert!(status.borrow().waiting_on_stream);
+        assert!(!status.borrow().map && status.borrow().gap);
+        drop(result);
+        use tokio::io::AsyncReadExt;
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
     }
 }

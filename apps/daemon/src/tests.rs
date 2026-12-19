@@ -39,11 +39,16 @@ struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
     locked: AtomicBool,
     status: Mutex<Status>,
+    connects: AtomicUsize,
+    refuse_connection: AtomicBool,
+    submissions: AtomicUsize,
     attempts: AtomicUsize,
     uncertain: AtomicBool,
     pause: AtomicBool,
     lock_before_write: AtomicBool,
-    lose_map_on_fetch: AtomicBool,
+    deny_map_on_fetch: AtomicBool,
+    deny_put: AtomicBool,
+    deny_return_to_inbox: AtomicBool,
     before_guard: Option<Arc<Notify>>,
     written: Notify,
     resume: Notify,
@@ -55,8 +60,10 @@ impl Vault for Fake {
         if self.locked.load(Ordering::Acquire) {
             return Err(tuxt_storage::Error::Locked);
         }
-        if self.lose_map_on_fetch.swap(false, Ordering::AcqRel) {
-            self.status.lock().unwrap().map = false;
+        if self.deny_map_on_fetch.swap(false, Ordering::AcqRel) {
+            let mut status = self.status.lock().unwrap();
+            status.map = false;
+            status.permission_required = true;
         }
         let mut key = self.key.lock().unwrap();
         if mode == Mode::Create {
@@ -75,14 +82,22 @@ impl Phone for Fake {
         *self.status.lock().unwrap()
     }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_connection.load(Ordering::Acquire) {
+            return Err(Error::Offline);
+        }
         let mut s = self.status.lock().unwrap();
         if pair {
             assert!(!s.map);
         }
+        s.permission_required = false;
         s.scope = Some(route.scope);
         s.paired = true;
         s.map = true;
         Ok(())
+    }
+    async fn recover(&self, route: &Route) -> Result<(), Error> {
+        self.connect(route, false).await
     }
     async fn disconnect(&self) -> Result<(), Error> {
         *self.status.lock().unwrap() = Status::default();
@@ -95,6 +110,7 @@ impl Phone for Fake {
         }])
     }
     async fn submit(&self, request: SendRequest, guard: tuxt_bluetooth::DispatchGuard) -> Outcome {
+        self.submissions.fetch_add(1, Ordering::SeqCst);
         assert!(self.status().scope == Some(request.scope));
         if self.lock_before_write.load(Ordering::Acquire) {
             self.locked.store(true, Ordering::Release);
@@ -111,7 +127,15 @@ impl Phone for Fake {
         if self.pause.load(Ordering::Acquire) {
             self.resume.notified().await;
         }
-        if self.uncertain.load(Ordering::Acquire) {
+        let denied_put = self.deny_put.swap(false, Ordering::AcqRel);
+        if denied_put || self.deny_return_to_inbox.swap(false, Ordering::AcqRel) {
+            let mut status = self.status.lock().unwrap();
+            status.map = false;
+            status.permission_required = true;
+        }
+        if denied_put {
+            Outcome::Failed
+        } else if self.uncertain.load(Ordering::Acquire) {
             Outcome::Unknown
         } else {
             Outcome::Accepted
@@ -328,6 +352,7 @@ fn incoming(fake: &Fake) -> Observation {
         external_id: token().into_bytes(),
         checkpoint: 1,
         evidence: Evidence {
+            suspected_group: false,
             body: token(),
             sender: Some(token()),
             alternate_sender: None,
@@ -348,6 +373,7 @@ async fn received_message_survives_restart_and_reconnect_scan_without_duplicate_
     let inject = |server: Arc<Service>, observation| async move {
         let (tx, rx) = mpsc::channel(1);
         tx.send(Event::Observation {
+            live: false,
             generation: 0,
             observation,
         })
@@ -406,6 +432,7 @@ async fn stale_observations_and_revoked_watch_access() {
     let (tx, rx) = mpsc::channel(2);
     let observation = incoming(&fake);
     tx.send(Event::Observation {
+        live: false,
         generation: 1,
         observation: observation.clone(),
     })
@@ -419,6 +446,7 @@ async fn stale_observations_and_revoked_watch_access() {
     server.policy.revoke();
     let (tx, rx) = mpsc::channel(1);
     tx.send(Event::Observation {
+        live: false,
         generation: 0,
         observation,
     })
@@ -430,7 +458,11 @@ async fn stale_observations_and_revoked_watch_access() {
     assert!(
         server
             .service
-            .handle(Method::Status, &server.policy)
+            .handle(
+                Method::Status,
+                &server.policy,
+                &mut crate::service::Session::default()
+            )
             .await
             .unwrap()["sequence"]
             == 1
@@ -475,7 +507,7 @@ async fn revocation_after_claim_prevents_the_external_write() {
         .unwrap();
     server.policy.revoke();
     fake.resume.notify_one();
-    assert!(matches!(caller.await.unwrap(), Err(Error::Forbidden)));
+    assert!(matches!(caller.await.unwrap(), Err(Error::Uncertain)));
     server.stop().await;
 
     let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
@@ -487,23 +519,56 @@ async fn revocation_after_claim_prevents_the_external_write() {
 }
 
 #[tokio::test]
-async fn link_loss_during_key_check_drops_stale_observation() {
+async fn revocation_after_write_withholds_receipt_without_implying_rejection() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let id = token();
+    let text = token();
+    fake.pause.store(true, Ordering::Release);
+    let request = send(&id, &text);
+    let caller = tokio::spawn(async move { client.call(request).await });
+    timeout(Duration::from_secs(5), fake.written.notified())
+        .await
+        .unwrap();
+    server.policy.revoke();
+    fake.pause.store(false, Ordering::Release);
+    fake.resume.notify_one();
+    assert!(matches!(caller.await.unwrap(), Err(Error::Uncertain)));
+    server.stop().await;
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    let receipt = client.call(send(&id, &text)).await.unwrap();
+    assert!(receipt["status"] == "accepted");
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn denial_during_key_check_drops_stale_observation_and_pauses_recovery() {
     let base = dir();
     let fake = Arc::new(Fake::default());
     let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
     setup(&mut client).await;
     let (tx, rx) = mpsc::channel(1);
     tx.send(Event::Observation {
+        live: false,
         generation: fake.status().generation(),
         observation: incoming(&fake),
     })
     .await
     .unwrap();
     drop(tx);
-    fake.lose_map_on_fetch.store(true, Ordering::Release);
+    fake.deny_map_on_fetch.store(true, Ordering::Release);
     server.service.receive(rx).await;
     let status = client.call(Method::Status).await.unwrap();
     assert!(status["sequence"] == 0 && status["map"] == false);
+    assert!(status["permission_required"] == true);
+    assert!(!server.service.recovery_tick().await);
+    assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
     server.stop().await;
 }
 
@@ -540,4 +605,206 @@ async fn cancellation_while_another_send_owns_the_session_wins_before_claim() {
     assert!(observer.call(send(&id, &text)).await.unwrap() == cancelled);
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
     server.stop().await;
+}
+
+#[tokio::test]
+async fn recovered_intents_never_reach_provider_even_on_connected_replay() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let scope = fake.status().scope.unwrap();
+    server.stop().await;
+
+    // Leave one unclaimed intent and one interrupted claim in the encrypted store.
+    let instance = Instance::bind(base.path(), base.path()).unwrap();
+    let (tag, _receiver) = oneshot::channel();
+    let source = crate::keys::Source {
+        vault: fake.clone(),
+        runtime: tokio::runtime::Handle::current(),
+        interactive: false,
+        tag,
+    };
+    let store = tuxt_storage::Store::open(instance.data.clone(), Mode::Existing, source)
+        .await
+        .unwrap();
+    let mut cases = Vec::new();
+    for status in ["failed", "unknown"] {
+        let id = token();
+        let body = token();
+        let (receipt, fresh) = store
+            .prepare(SendRequest {
+                caller: "local-cli".into(),
+                request_id: id.clone(),
+                scope,
+                recipient: format!("{id}@example.invalid"),
+                body: body.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(fresh);
+        if status == "unknown" {
+            assert!(store.claim(receipt.id, scope).await.unwrap());
+        }
+        cases.push((id, body, status, receipt.id));
+    }
+    store.close().await.unwrap();
+    drop(instance);
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    for connected in [false, true] {
+        if connected {
+            client.call(Method::Connect).await.unwrap();
+        }
+        for (id, body, status, message) in &cases {
+            let result = client.call(send(id, body)).await.unwrap();
+            assert!(result["status"] == *status && result["message_id"] == message.0.to_string());
+        }
+    }
+    server.stop().await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+}
+
+mod devices;
+
+#[tokio::test]
+async fn unlock_rechecks_the_selection_before_publishing_reopened_history() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake).await;
+    setup(&mut client).await;
+    let socket = base.path().join("tuxt/tuxt.sock");
+    let mut pinned = Client::connect(&socket).await.unwrap();
+    let locator = Uuid::now_v7().as_bytes()[10..]
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let saved = client.call(Method::SaveDevice { locator }).await.unwrap();
+    client
+        .call(Method::SelectDevice {
+            device_id: saved["device_id"].as_str().unwrap().to_owned(),
+            revision: 1,
+        })
+        .await
+        .unwrap();
+
+    // Simulate the monitor closing the store while keeping sockets alive.
+    server.service.shutdown().await.unwrap();
+    let mut fresh = Client::connect(&socket).await.unwrap();
+    assert!(matches!(
+        pinned.call(Method::Unlock).await,
+        Err(Error::Expired)
+    ));
+    assert!(fresh.call(Method::Status).await.unwrap()["locked"] == true);
+    let mut legacy = crate::service::Session::default();
+    server.service.hello(&mut legacy, 1).await.unwrap();
+    assert!(matches!(
+        server
+            .service
+            .handle(Method::Unlock, &server.policy, &mut legacy)
+            .await,
+        Err(Error::Version)
+    ));
+    assert!(fresh.call(Method::Status).await.unwrap()["locked"] == true);
+    fresh.call(Method::Unlock).await.unwrap();
+    assert!(fresh.call(Method::Devices).await.unwrap()["revision"] == 2);
+    fresh.call(Method::Unlock).await.unwrap();
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn validation_compares_observed_ids_across_encrypted_restart() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let policy = Arc::new(Policy::validation(std::env::current_exe().unwrap()));
+    let mut prior = None;
+    let locator = Uuid::now_v7().as_bytes()[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    for mode in [Mode::Create, Mode::Existing] {
+        let service =
+            Arc::new(Service::new(base.path().to_owned(), fake.clone(), fake.clone()).validation());
+        service.open(mode, false).await.unwrap();
+        let mut session = crate::service::Session::default();
+        service.hello(&mut session, 2).await.unwrap();
+        if mode == Mode::Create {
+            let saved = service
+                .handle(
+                    Method::SaveDevice {
+                        locator: locator.clone(),
+                    },
+                    &policy,
+                    &mut session,
+                )
+                .await
+                .unwrap();
+            service
+                .handle(
+                    Method::SelectDevice {
+                        device_id: saved["device_id"].as_str().unwrap().into(),
+                        revision: 0,
+                    },
+                    &policy,
+                    &mut session,
+                )
+                .await
+                .unwrap();
+        }
+        let before = service
+            .handle(Method::Status, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(before["paused"] == true && before["validation"]["observed"] == false);
+        service
+            .handle(Method::Connect, &policy, &mut session)
+            .await
+            .unwrap();
+        service
+            .check_recovery_target(locator.as_bytes())
+            .await
+            .unwrap();
+        assert!(service.check_recovery_target(b"wrong").await.is_err());
+        let observation = prior
+            .as_ref()
+            .map(|(_, obs): &(serde_json::Value, Observation)| obs.clone())
+            .unwrap_or_else(|| incoming(&fake));
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(Event::Observation {
+            generation: 0,
+            live: false,
+            observation: observation.clone(),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        service.receive(rx).await;
+        service
+            .handle(Method::Disconnect, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(
+            service
+                .check_recovery_target(locator.as_bytes())
+                .await
+                .is_err()
+        );
+        let after = service
+            .handle(Method::Status, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(after["validation"]["matched"] == true);
+        if let Some((first, _)) = &prior {
+            assert!(before["validation"]["identity"] == first["validation"]["identity"]);
+            assert!(before["sequence"] == first["sequence"] && after == *first);
+        } else {
+            assert!(before["validation"]["empty"] == true);
+            prior = Some((after, observation));
+        }
+        service.shutdown().await.unwrap();
+    }
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
 }

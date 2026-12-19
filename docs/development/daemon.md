@@ -1,5 +1,10 @@
 # M2 · Daemon and review evidence
 
+This is the historical single-phone contract. For the current branch use the
+[M3 checkpoints](m3-checkpoints.md) and [Arch preview](arch.md).
+After a successful explicit connection, startup can now reconnect and
+submit previously consented queued work. Pause before maintenance.
+
 [CLI and SDK](cli.md) · [Encrypted history](storage.md) · [Bluetooth provider](bluetooth.md) · [M2 plan](m2.md)
 
 ## Running the local service
@@ -71,7 +76,7 @@ outbox navigation, immediately before issuing the sole attempt. Both checks
 consult the current send grant, even if the original socket has closed. A client
 disconnect does not cancel work. A lost response, interrupted claim without
 outcome or failed outcome commit cannot authorize another transmission.
-Inspect durable state with the original request ID. See [outbox recovery](storage.md#paired-route-and-durable-sends).
+Inspect durable state with the original request ID. See [outbox recovery](storage.md#m2-paired-route-and-durable-sends).
 
 On SIGINT or SIGTERM the daemon stops admission, drains active handlers and
 closes storage. Forced termination relies on transaction and outbox recovery.
@@ -106,8 +111,9 @@ Never replay an uncertain submission.
 ## Dependencies
 
 The SDK uses serde, serde_json, Tokio, uuid and rustix. The daemon uses async-trait
-for injectable boundaries and the provider reuses bluer, bluesdp and the
-existing protocol crates. The [storage review](storage.md#build-and-distribution-review)
+for injectable boundaries. The provider uses bluer for BlueZ and L2CAP,
+[Tuxt's SDP client](bluetooth.md#service-discovery) for channel lookup and
+the existing protocol crates for messaging and contacts. The [storage review](storage.md#build-and-distribution-review)
 covers native code. The additional Cargo license exception for subtle 2.6.1
 is limited to that version. This BSD-3-Clause dependency of the digest stack
 requires preserving notices and the disclaimer and observing non-endorsement

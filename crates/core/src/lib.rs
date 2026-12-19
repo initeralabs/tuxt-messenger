@@ -28,6 +28,8 @@ pub enum Service {
 // Deliberately omit Debug for payloads and identifiers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Evidence {
+    /// Sticky evidence that a direct reply would be unsafe.
+    pub suspected_group: bool,
     pub body: String,
     pub sender: Option<String>,
     /// Conflicting address evidence supplied with this retrieval.
@@ -38,6 +40,17 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    // Preserve provider hints and recognize address lists even if the
+    // provider did not classify them. Keep in sync with storage/src/open.rs.
+    fn normalized(mut self) -> Self {
+        self.suspected_group |= self
+            .sender
+            .iter()
+            .chain(&self.alternate_sender)
+            .any(|address| address.contains([',', ';']));
+        self.without_blank_sender()
+    }
+
     /// A blank address provides no identity. Preserve nonblank originals verbatim.
     pub fn without_blank_sender(mut self) -> Self {
         self.sender = self.sender.filter(|s| !s.trim().is_empty());
@@ -75,13 +88,14 @@ impl Message {
     pub fn received(original: Evidence) -> Self {
         Self {
             id: MessageId(Uuid::now_v7()),
-            original: original.without_blank_sender(),
+            original: original.normalized(),
             conflict: None,
         }
     }
 
     pub fn status(&self) -> Status {
-        if self.original.sender.is_none()
+        if self.original.suspected_group
+            || self.original.sender.is_none()
             || self.conflict.is_some()
             || self.original.alternate_sender.is_some()
         {
@@ -94,10 +108,14 @@ impl Message {
     /// Apply evidence for the same scoped identity. Freeze the first conflict
     /// for later review. Observation time alone is never a material change.
     pub fn reconcile(&mut self, next: Evidence) -> bool {
-        if self.conflict.is_some() {
-            return false;
+        let next = next.normalized();
+        if let Some(dispute) = &mut self.conflict {
+            // Freeze disputed content, but never ignore later safety evidence.
+            let changed =
+                next.suspected_group && !dispute.suspected_group && !self.original.suspected_group;
+            dispute.suspected_group |= changed;
+            return changed;
         }
-        let next = next.without_blank_sender();
         let old = &mut self.original;
         if old.body != next.body
             || disagrees(old.sender.as_ref(), next.sender.as_ref())
@@ -110,9 +128,11 @@ impl Message {
             self.conflict = Some(next);
             return true;
         }
-        let changed = (old.sender.is_none() && next.sender.is_some())
+        let changed = (next.suspected_group && !old.suspected_group)
+            || (old.sender.is_none() && next.sender.is_some())
             || (old.source_ms.is_none() && next.source_ms.is_some())
             || (old.service == Service::Unknown && next.service != Service::Unknown);
+        old.suspected_group |= next.suspected_group;
         old.sender = old.sender.take().or(next.sender);
         old.source_ms = old.source_ms.or(next.source_ms);
         if old.service == Service::Unknown {
@@ -164,8 +184,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn address_lists_are_sticky_even_after_the_first_conflict() {
+        let direct = Evidence {
+            suspected_group: false,
+            body: Uuid::now_v7().to_string(),
+            sender: Some(Uuid::now_v7().to_string()),
+            alternate_sender: None,
+            source_ms: None,
+            observed_ms: 1,
+            service: Service::Unknown,
+        };
+        for separator in [',', ';'] {
+            let list = format!("{}{separator}{}", Uuid::now_v7(), Uuid::now_v7());
+            let mut original = direct.clone();
+            original.sender = Some(list.clone());
+            let message = Message::received(original);
+            assert!(message.original.suspected_group && message.status() == Status::Ambiguous);
+
+            let mut message = Message::received(direct.clone());
+            let mut conflict = direct.clone();
+            conflict.body = Uuid::now_v7().to_string();
+            assert!(message.reconcile(conflict.clone()));
+            let mut later = direct.clone();
+            later.alternate_sender = Some(list);
+            assert!(message.reconcile(later.clone()));
+            assert!(!message.reconcile(later));
+            assert!(!message.reconcile(direct.clone()));
+            conflict.suspected_group = true;
+            assert!(message.conflict == Some(conflict));
+        }
+    }
+
+    #[test]
     fn missing_fields_enrich_without_downgrade_or_retimestamping() {
         let initial = Evidence {
+            suspected_group: false,
             body: Uuid::now_v7().to_string(),
             sender: None,
             alternate_sender: None,

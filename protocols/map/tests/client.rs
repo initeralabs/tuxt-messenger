@@ -107,6 +107,24 @@ async fn paged_listing_and_utf8_retrieval() {
     );
 }
 
+#[tokio::test]
+async fn supplemental_listing_requests_addresses_and_classifies_only_matching_rows() {
+    let (mut client, mut peer) = connect(Mailbox::Inbox).await;
+    let xml = br#"<MAP-msg-listing><msg handle="1" recipient_addressing="a; "/><msg handle="2" recipient_addressing="a&#59;b"/><msg handle="3" sender_addressing="a,b"/></MAP-msg-listing>"#;
+    peer.write(0xa0, &field(0x49, xml)).await.unwrap();
+    let rows = client.list_participants(3).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        !rows[0].multiple_addresses && rows[1].multiple_addresses && rows[2].multiple_addresses
+    );
+    let packet = peer.read().await.unwrap();
+    assert_eq!(packet.code, 0x83);
+    assert!(packet.payload.ends_with(&field(
+        0x4c,
+        &[1, 2, 0, 3, 2, 2, 0, 0, 16, 4, 0, 0, 0, 0x28]
+    )));
+}
+
 async fn expect_put(peer: &mut Peer) {
     let packet = peer.read().await.unwrap();
     assert_eq!(packet.code, 0x82);
@@ -428,4 +446,30 @@ async fn diagnostic_overlap_checks_offsets_handles_and_movement() {
         let (actual, ()) = tokio::join!(client.check_overlap(), server);
         assert_eq!(actual, Ok(expected));
     }
+}
+
+#[tokio::test]
+async fn overflow_keeps_group_evidence_for_already_scheduled_rows() {
+    use tuxt_map::{Handle, inbox::Batch};
+    let (mut client, mut peer) = connect(Mailbox::Inbox).await;
+    let mut batch = Batch::new(1, 0, 2);
+    let head = r#"<msg handle="1"/><msg handle="2"/>"#;
+    // A moving page exceeds capacity, then repeats an earlier row with
+    // new recipient evidence absent from the final leading-page check.
+    let overlap =
+        r#"<msg handle="2"/><msg handle="3"/><msg handle="01" recipient_addressing="a;b"/>"#;
+    for page in [head, overlap, head] {
+        let xml = format!("<MAP-msg-listing>{page}</MAP-msg-listing>");
+        peer.write(0xa0, &field(0x49, xml.as_bytes()))
+            .await
+            .unwrap();
+    }
+    let scan = batch.scan(&mut client, 3, 4).await.unwrap();
+    assert!(scan.gap && batch.needs_rescan());
+    assert!(scan.multiple_addresses(&Handle::parse("1").unwrap()));
+    assert!(!scan.multiple_addresses(&Handle::parse("2").unwrap()));
+    let mut scheduled = batch.into_pending();
+    assert!(scheduled.next().unwrap().numeric() == 1);
+    assert!(scheduled.next().unwrap().numeric() == 2);
+    assert!(scheduled.next().is_none());
 }

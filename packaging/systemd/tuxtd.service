@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=Tuxt Messenger Bluetooth daemon
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/tuxtd
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK
+LimitCORE=0
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=200s
+
+[Install]
+WantedBy=default.target
