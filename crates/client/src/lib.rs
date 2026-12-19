@@ -326,8 +326,7 @@ struct OutboxRow {
     content: serde_json::Map<String, Value>,
 }
 
-// Preserve optional display fields without allowing a later duplicate to
-// change the destination or contents shown during manual queue review.
+// Check keys before conversion to Value can overwrite a cursor or display field.
 fn unique_fields<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<serde_json::Map<String, Value>, D::Error> {
@@ -351,6 +350,33 @@ fn unique_fields<'de, D: serde::Deserializer<'de>>(
         }
     }
     d.deserialize_map(Fields)
+}
+
+// An idle poll must be an explicit null. Decode event maps before converting
+// to Value so contradictory fields cannot silently advance either watch mode.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WatchReply {
+    Idle,
+    Event(#[serde(deserialize_with = "unique_fields")] serde_json::Map<String, Value>),
+}
+
+async fn read_watch(stream: &mut (impl AsyncRead + Unpin)) -> Result<Response, Error> {
+    match read::<Response<WatchReply>>(stream).await? {
+        Response::Success {
+            jsonrpc,
+            id,
+            result,
+        } => Ok(Response::Success {
+            jsonrpc,
+            id,
+            result: match result {
+                WatchReply::Idle => Value::Null,
+                WatchReply::Event(fields) => Value::Object(fields),
+            },
+        }),
+        Response::Failure { jsonrpc, id, error } => Ok(Response::Failure { jsonrpc, id, error }),
+    }
 }
 
 async fn read_outbox(
@@ -571,6 +597,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 read_receipt(&mut stream, kind).await
             } else if let Some((revision, sequence)) = outbox {
                 read_outbox(&mut stream, revision, sequence).await
+            } else if cursor.is_some() {
+                read_watch(&mut stream).await
             } else {
                 read(&mut stream).await
             }
@@ -1070,6 +1098,62 @@ mod tests {
             assert_eq!(client.call(Method::Watch { after: 1 }).await, Err(error));
             assert_eq!(client.call(Method::Status).await, Err(Error::Io));
         }
+    }
+
+    #[tokio::test]
+    async fn watch_rejects_duplicate_fields_even_when_last_values_match() {
+        let id = uuid::Uuid::from_u128(1);
+        for duplicate in [
+            r#""sequence":99"#,
+            r#""revision":9"#,
+            r#""message_id":null"#,
+        ] {
+            for scoped in [false, true] {
+                let (local, mut server) = tokio::io::duplex(512);
+                let mut client = Client {
+                    stream: Some(local),
+                    next: 1,
+                };
+                let frame = format!(
+                    r#"{{"jsonrpc":"2.0","id":1,"result":{{{duplicate},"sequence":2,"revision":1,"message_id":"{id}"}}}}"#
+                );
+                server.write_u32(frame.len() as u32).await.unwrap();
+                server.write_all(frame.as_bytes()).await.unwrap();
+                let method = if scoped {
+                    Method::WatchScoped {
+                        after: 1,
+                        revision: 1,
+                    }
+                } else {
+                    Method::Watch { after: 1 }
+                };
+                assert_eq!(client.call(method).await, Err(Error::Invalid));
+                assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_watch_keeps_the_cursor_and_connection() {
+        let (local, mut server) = tokio::io::duplex(512);
+        let mut client = Client {
+            stream: Some(local),
+            next: 1,
+        };
+        let cursor = Cursor {
+            revision: 1,
+            sequence: 3,
+        };
+        let event =
+            json!({"revision":1,"sequence":4,"message_id":uuid::Uuid::from_u128(1).to_string()});
+        write_response(&mut server, 1, Ok(Value::Null))
+            .await
+            .unwrap();
+        write_response(&mut server, 2, Ok(event.clone()))
+            .await
+            .unwrap();
+        assert_eq!(client.call(cursor.watch()).await, Ok(Value::Null));
+        assert_eq!(client.call(cursor.watch()).await, Ok(event));
     }
 
     #[tokio::test]

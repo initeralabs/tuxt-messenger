@@ -80,8 +80,9 @@ Each JSON-RPC 2.0 object uses a four-byte unsigned big-endian length and up
 to 1 MiB of UTF-8 JSON. The SDK permits one call at a time with a 180-second
 deadline. It correlates numeric IDs and drops the connection on cancellation, timeout, malformed reply
 or mismatched ID. The SDK treats a malformed submission receipt as
-uncertain. A malformed event or a gap in the sequence stops the watch
-without advancing the cursor. `system.hello` takes a numeric `version` before other calls.
+uncertain. Duplicate fields, other malformed events and sequence gaps stop
+the watch without advancing the cursor. `system.hello` takes a numeric
+`version` before other calls.
 Method names and parameter shapes are defined in `tuxt_client::Method`.
 A typed fault has a numeric code and a stable snake-case message.
 
