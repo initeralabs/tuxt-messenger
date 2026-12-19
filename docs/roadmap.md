@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-**M0 complete. M1 is next.** Start with the [M1 handoff](development/m1.md). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
+**M0 complete. M1 exit checks passed on one iMessage setup.** Start with the [M1 handoff](development/m1.md). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |

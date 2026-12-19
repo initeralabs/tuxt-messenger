@@ -1,8 +1,8 @@
 # Tuxt Messenger
 
-**Texting for Linux.** Tuxt is an open-source project to send and receive individual texts through a paired iPhone. The phone handles SMS, RCS and iMessage routing. The Linux computer keeps a local history of messages it observes.
+**Texting for Linux.** Tuxt is an open-source project to send and receive individual texts through a paired iPhone. The phone handles SMS, RCS and iMessage routing. Persistent local history is planned for M2.
 
-**M0 complete · [M1 protocol handoff](docs/development/m1.md) ready.** The [Rust Bluetooth probe](tools/probe/README.md) is the only executable today. On one setup, individual SMS and email-addressed iMessage worked before and after reconnect. RCS delivery and a delayed reply were verified separately. See the [M0 evidence summary](docs/research/m0.md) for limits.
+**[M1 validation](docs/research/hardware.md#m1-validation--2026-12-18) passed on one iMessage setup.** The [M1 hardware runner](tools/m1-check/README.md) exercises the new protocol crates. The [M0 probe](tools/probe/README.md) remains available for comparison. In M0, individual SMS and email-addressed iMessage worked before and after reconnect. RCS delivery and a delayed reply were verified separately. See the [M0 evidence summary](docs/research/m0.md) for limits.
 
 The planned default experience uses Bluetooth, with no companion app, Mac, Apple Account sign-in on Linux, relay or Linux internet connection. The phone still needs its usual carrier or internet service. A per-user Rust daemon will serve the CLI, desktop app and terminal UI.
 

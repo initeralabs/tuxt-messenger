@@ -14,7 +14,21 @@ Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. 
 4. Repeat while locked and after disconnecting and reconnecting. Send from the iPhone while connected and while disconnected. Record what was missed, duplicated or subsequently retrieved.
 5. Repeat with contact sharing off and on. Test BLE separately. Disable Linux IP networking for the default-path check while leaving the phone's normal connectivity available.
 
-## Matrix
+## M1 validation · 2026-12-18
+
+Operator-reported results on the uncommitted M1 workspace based on `f441765`. The [private M1 runner](../../tools/m1-check/README.md) uses the new OBEX, MAP and MNS implementations. The operator confirmed readiness with contact sharing off and ANCS skipped. The local host reported kernel `7.3.6-17-omarchy` and bluetoothctl 5.88. Phone settings and recipient observations are operator reports. iOS build, adapter firmware, lock state and carrier were not recorded for this run.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| No-send preflight | Pass | Operator reported CHECK PASS including MAP inbox navigation, notification registration, MNS callback and listing parsing. Revised no-send check also passed the Inbox to Outbox round trip with the paired address entered locally. |
+| Initial iMessage exchange | Pass with read-only recovery | The operator confirmed one copy in the intended conversation and identified iMessage. A live MNS event matched a unique inbox preview. After the parser correction, a fresh read of the same reply passed full decoding and exact text comparison. |
+| iMessage exchange after link drop | Pass | Operator reported LINK DOWN and EXCHANGE PASS. BlueZ reported the paired device disconnected before fresh MAP discovery and MNS subscription. One copy was confirmed at the destination and the live reply matched the callback, preview and full decoded body. |
+
+Both outbound submissions and both manual replies had separate explicit approvals. The operator identified iMessage independently in each round. SMS and RCS were not tested with the M1 runner. The lost-acknowledgement test remains simulation-only.
+
+The first setup attempt stopped before submission. The revised runner navigated through Inbox before Outbox. The initial reply exposed an extra envelope property after FOLDER. A sanitized structural diagnostic confirmed the delimited marker and standard byte length. The decoder now skips bounded nonstructural metadata at that position and rejects duplicated core fields. [Synthetic regression coverage](../../protocols/map/tests/formats.rs) uses generated data. Recovery did not send another message or independently replay the original notification.
+
+## M0 matrix
 
 [Inbox pagination](m0.md) passed across the visible MAP inbox in four runs. The phone exposed 10–11 entries despite a larger history. This check was independent of service routing.
 

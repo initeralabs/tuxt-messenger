@@ -2,7 +2,7 @@
 
 [Decision log](../decisions/README.md) · [Data and IPC](messaging.md) · [Privacy](privacy.md)
 
-This is the target architecture. The current executable is the [M0 probe](../../tools/probe/README.md). [M1](../development/m1.md) builds the protocol components and simulator. M2 introduces the daemon and persistent storage.
+This is the target architecture. Hardware tools include the [M0 probe](../../tools/probe/README.md) and [M1 validation runner](../../tools/m1-check/README.md). [M1](../development/m1.md) builds the protocol components and simulator. M2 introduces the daemon and persistent storage.
 
 One asynchronous Rust daemon, `tuxtd`, owns Bluetooth, message history and transmission for a Linux user. Clients can exit independently. The first release has no application server or external network dependency on Linux.
 
