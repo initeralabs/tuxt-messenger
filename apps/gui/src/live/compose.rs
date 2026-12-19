@@ -87,6 +87,12 @@ impl Draft {
             return;
         }
         let revision = self.revision;
+        // A reopened editor must not expose the old version while refreshing.
+        self.version.set(-1);
+        self.status.set_text("Loading draft…");
+        if let Some(editor) = self.editor.upgrade() {
+            editor.set_editable(false);
+        }
         let original = self.text();
         session::run(
             session::call(
@@ -111,7 +117,6 @@ impl Draft {
                     if let Ok(value) = result
                         && let Some(version) = value["draft_revision"].as_i64()
                     {
-                        d.version.set(-1);
                         d.buffer.set_text(value["text"].as_str().unwrap_or(""));
                         d.version.set(version);
                         if let Some(editor) = d.editor.upgrade() {
@@ -185,11 +190,13 @@ impl Live {
         panel.append(&entry);
         let error = wrapped("", "body");
         panel.append(&error);
-        panel.append(&button(
+        let open = button(
             "Open conversation",
             glib::clone!(
                 #[weak(rename_to=ui)]
                 self,
+                #[weak]
+                entry,
                 move || {
                     let address = entry.text().trim().to_owned();
                     if !tuxt_core::individual_address(&address) {
@@ -200,7 +207,10 @@ impl Live {
                     ui.open(Target::Address(address));
                 }
             ),
-        ));
+        );
+        panel.append(&open);
+        entry.connect_activate(move |_| open.emit_clicked());
+        entry.grab_focus();
         let mut contacts = view.contacts.iter().collect::<Vec<_>>();
         contacts.sort_by_key(|(_, n)| *n);
         for (address, title) in contacts {

@@ -80,6 +80,8 @@ pub enum Method {
     Disconnect,
     #[serde(rename = "contacts.list")]
     Contacts { refresh: bool },
+    #[serde(rename = "contacts.refresh_with_email")]
+    RefreshContactsWithEmail { revision: i64 },
     #[serde(rename = "conversations.list")]
     Conversations,
     #[serde(rename = "messages.history")]

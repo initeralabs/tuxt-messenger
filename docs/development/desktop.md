@@ -21,3 +21,16 @@ When the GUI binary is installed alongside the daemon, a transient notification 
 Run `cargo test --locked -p tuxtd notifications` and `cargo test --locked -p tuxtd desktop`. A private D-Bus simulates lock transitions, notification payloads and a click opening a test application. Session tests exercise expiry, device changes, preference persistence and receipt of a synthetic live observation after client exit. Real compositor activation, screen locks, notification history and a phone receiving while the GUI is closed need separate validation.
 
 After building the three debug binaries, run `/usr/bin/python3 -I -B tests/gui_desktop.py` with Sway, AT-SPI, Python GObject bindings, D-Bus and GNOME Keyring installed. This uses disposable session and accessibility buses, a temporary home, headless Sway and no system bus. The test activates GTK setup through AT-SPI, closes the application, creates an offline synthetic draft through the CLI, reopens it in GTK and verifies loss of keyring access clears the destination and draft. This integration test does not verify speech output or physical keyboard behavior.
+
+## Private desktop operator checks
+
+Run `bash tools/m4-alert.bash --rehearse` on a disposable bus first.
+With the operator ready, `--click` posts one generic transient alert on the
+desktop. Click within five seconds. The production notification listener
+targets an isolated application stub for this test. It checks one-shot
+consumption without activating an installed client. For `--locked`, wait
+for the prompt, lock for 15 seconds and unlock. The runner checks the
+compositor lock before and after notification submission. The test fails
+if the screensaver API reports unlocked or Tuxt tries to load a preview.
+An unavailable screensaver service also yields a generic alert. Record
+what appeared separately. These checks use no phone. Do not run in CI.

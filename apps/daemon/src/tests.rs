@@ -125,7 +125,13 @@ impl Phone for Fake {
         *self.status.lock().unwrap() = Status::default();
         Ok(())
     }
-    async fn contacts(&self) -> Result<Vec<Contact>, Error> {
+    async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error> {
+        if include_email {
+            return Ok(vec![Contact {
+                name: token(),
+                address: "test@example.invalid".into(),
+            }]);
+        }
         Ok(vec![Contact {
             name: token(),
             address: token(),
@@ -875,5 +881,36 @@ async fn desktop_disconnect_preserves_background_receive_and_rejects_stale_prefe
         .unwrap();
     assert!(settings["mode"] == "off" && settings["activation"].is_null());
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn email_refresh_is_scoped_and_phone_only_replaces_it() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake).await;
+    setup(&mut client).await;
+    let revision = client.call(Method::Status).await.unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        client
+            .call(Method::RefreshContactsWithEmail {
+                revision: revision + 1
+            })
+            .await,
+        Err(Error::Expired)
+    );
+    let page = client
+        .call(Method::RefreshContactsWithEmail { revision })
+        .await
+        .unwrap();
+    assert!(page["contacts"][0]["address"] == "test@example.invalid");
+    let default = client
+        .call(Method::Contacts { refresh: true })
+        .await
+        .unwrap();
+    assert!(default["contacts"][0]["address"] != "test@example.invalid");
+    drop(client);
     server.stop().await;
 }

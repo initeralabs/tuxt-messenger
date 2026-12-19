@@ -171,6 +171,8 @@ impl State {
 }
 
 struct Action {
+    #[cfg(test)]
+    isolated_activation: Option<Connection>,
     state: Arc<Mutex<State>>,
     revision: i64,
     id: MessageId,
@@ -184,6 +186,8 @@ impl Action {
             self.id,
             Instant::now() + Duration::from_secs(20),
         ));
+        #[cfg(test)]
+        let bus = self.isolated_activation.as_ref().unwrap_or(bus);
         if let Ok(app) = Proxy::new(
             bus,
             "org.tuxt.Messenger",
@@ -337,6 +341,8 @@ impl Desktop {
                     .try_acquire_owned()
                     .ok()
                     .map(|permit| Action {
+                        #[cfg(test)]
+                        isolated_activation: None,
                         state: self.state.clone(),
                         revision,
                         id,

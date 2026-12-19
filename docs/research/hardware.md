@@ -4,6 +4,110 @@
 
 **[M0 passed](m0.md) on one setup.** SMS and email-addressed iMessage passed reconnect. RCS passed an individual exchange with delayed retrieval. See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
 
+## M4 evidence scope
+
+The following observations cover development builds on one existing
+bond. The final review added daemon-side approval checks for the exact
+queued item and suppressed conflicting contact names. Those changes were
+verified with synthetic fixtures only. No physical test was repeated
+after final review.
+
+## M4 private desktop with synthetic data
+
+On 2026-12-19 the operator used [the demo launcher](../../tools/m4-desktop.bash)
+and confirmed F8 composer focus, multiline entry with Enter, IME input and
+preservation of both lines through narrow and wide resizing. This check
+used synthetic conversations without a daemon or phone.
+
+The larger-text demo passed keyboard traversal, draft and focus retention
+across temporary palette changes, and the read-only group check. The
+installed theme was unchanged. A second run with a longer synthetic
+thread confirmed the top visible line, multiline draft and typing focus
+survived the swap.
+
+The [synthetic alert runner](../../tools/m4-alert.bash) passed a private
+bus rehearsal. On the real desktop, clicking the generic notification
+activated a private application stub and the pending selection was
+consumed once. An initial lock check timed out before notification.
+With the Omarchy compositor lock confirmed before and after the call,
+the full preview path submitted a generic alert without loading content.
+The operator saw no Tuxt alert while locked. This covers conservative
+fallback, including an unavailable screensaver service. Real phone notification routing into an installed GUI and
+notification history remain separate checks.
+
+With separate explicit authorization, the operator queued and cancelled
+one generated draft on an isolated desktop using the real GUI and daemon.
+The runner observed queued then cancelled and verified a paused empty
+outbox after exit. Bluetooth sockets and the system bus were unavailable.
+No phone dispatch or reconnect was exercised by this cancellation check.
+
+## M4 shared contacts on the existing bond
+
+Two separately authorized receive-only sessions each allowed one
+phone-only refresh. PBAP completed in the first run but the operator
+saw an access error. The exact cause remains unknown. After disabling
+repeat clicks and fixing stale headers, the second run completed
+without an error and confirmed a nonempty disposable contact cache.
+The operator could not verify the expected names or search results for
+a phone thread and an email thread. Both sessions finished paused.
+
+The follow-up implementation removes common formatting separators from
+explicit international contact numbers and adds a separate opt-in email
+refresh. Synthetic tests cover the selector, filtering unsolicited fields,
+contact display, stale revisions and replacing cached email entries.
+
+A third separately authorized disposable run used one email-inclusive
+refresh. The runner verified connection, PBAP completion and cached email
+entries. The operator confirmed the correct name and successful name
+search separately for an international telephone thread and an email
+thread. The session finished paused with an empty outbox and the temporary
+store was removed. The first access error was not reproduced.
+
+## M4 immediate submission on the existing bond
+
+The local M4 working tree based on `c8eab37` passed the passive check
+and an authorized disposable connection. The operator verified a direct
+destination and a saved draft before explicitly authorizing one immediate
+GUI submission. The [runner](../../tools/m4-compose.bash) observed an
+accepted record and verified a paused empty outbox on exit. The operator
+identified iMessage and reported one matching copy at the consenting recipient. No retry, reply or delayed submission was
+authorized in this session. This result covers one route only. The later
+Enter shortcut and reopened draft changes were tested separately.
+
+## M4 delayed submission after GUI exit
+
+On 2026-12-19 the operator used the local M4 build on the existing bond.
+The operator separately approved a fresh offline draft session, one queue
+entry and finally one connection and dispatch. The operator reviewed the
+sole queued item privately and closed GTK. The runner confirmed a paused,
+unheld entry, waited for explicit release and rechecked the bond, daemon
+and unchanged item. One CLI connection triggered the daemon's normal queue
+dispatch routine. The runner observed an accepted record, paused the
+session and verified an empty outbox before cleanup. The operator reported
+iMessage and one matching copy at the consenting recipient. No retry or reply
+was attempted. This covers explicit resume after GUI exit. Automatic
+reconnection and restart were outside this physical session.
+
+## M4 background receipt and offline search
+
+On 2026-12-19 a separate authorized run on the existing bond used the
+M4 binaries at `c8eab37` and the local `--background` extension of
+[the disposable runner](../../tools/m4-receive.bash). The ordinary daemon
+was stopped. The validation session synchronized, registered MNS and
+remained connected after the operator closed the GUI. Only then was a
+consenting sender cued for one explicitly authorized incoming message.
+The operator confirmed phone receipt. The runner observed a later commit
+and a changed inbound identity set matching the daemon observations.
+It paused the session before reopening the GUI. The operator confirmed
+one matching copy and working search offline. The runner verified the
+paused scope again after the offline window closed and exited cleanly.
+
+This establishes background receipt on one bond. It does not distinguish
+a live event from a scheduled scan. The validation daemon suppresses
+desktop alerts. It cannot establish notification activation, lock-screen
+privacy or outbound behavior. No local submission, queue entry, manual
+reply or retry was authorized or attempted.
+
 ## M4 Classic receive-only check
 
 On 2026-12-19 the M4 working tree based on the M3 merge passed one

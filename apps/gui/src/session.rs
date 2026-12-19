@@ -273,6 +273,7 @@ pub(crate) mod fixture {
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
     pub static REVISION: AtomicUsize = AtomicUsize::new(1);
+    static IMPORTED: AtomicUsize = AtomicUsize::new(0);
     static REQUEST: OnceLock<String> = OnceLock::new();
     const ADDRESS: &str = "test@example.invalid";
     const ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -316,7 +317,17 @@ pub(crate) mod fixture {
                 Method::Devices => {
                     json!({"revision":rev,"devices":[{"device_id":ID,"selected":true}]})
                 }
-                Method::Contacts { refresh: false } => json!({"contacts":[]}),
+                Method::RefreshContactsWithEmail { revision: 1 } => {
+                    IMPORTED.store(1, SeqCst);
+                    json!({"revision":1,"contacts":[{"name":"Fixture","address":ADDRESS}]})
+                }
+                Method::Contacts { refresh: false } => {
+                    if IMPORTED.load(SeqCst) == 1 {
+                        json!({"contacts":[{"name":"Fixture","address":ADDRESS}]})
+                    } else {
+                        json!({"contacts":[]})
+                    }
+                }
                 Method::Drafts { .. } => json!({"recipients":[]}),
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
                 Method::History { .. } => {

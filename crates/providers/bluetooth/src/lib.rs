@@ -182,7 +182,7 @@ enum ConnectMode {
 enum Command {
     Connect(String, Scope, ConnectMode, Reply<()>),
     Sync(Reply<()>),
-    Contacts(Reply<Vec<(String, String)>>),
+    Contacts(bool, Reply<Vec<(String, String)>>),
     Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
     Disconnect(Reply<()>),
 }
@@ -234,7 +234,14 @@ impl Provider {
         self.request(Command::Disconnect).await
     }
     pub async fn refresh_contacts(&self) -> Result<Vec<(String, String)>> {
-        self.request(Command::Contacts).await
+        self.refresh_selected_contacts(false).await
+    }
+    pub async fn refresh_selected_contacts(
+        &self,
+        include_email: bool,
+    ) -> Result<Vec<(String, String)>> {
+        self.request(|tx| Command::Contacts(include_email, tx))
+            .await
     }
 
     pub async fn submit(
@@ -475,13 +482,14 @@ async fn run(
                     let _ = tx.send(result);
                     continue;
                 }
-                Some(Command::Contacts(tx)) => {
+                Some(Command::Contacts(include_email, tx)) => {
                     let result = match &link {
-                        Some(active) => {
-                            timeout(Duration::from_secs(45), transport::contacts(active.phone))
-                                .await
-                                .unwrap_or(Err(Error))
-                        }
+                        Some(active) => timeout(
+                            Duration::from_secs(45),
+                            transport::contacts(active.phone, include_email),
+                        )
+                        .await
+                        .unwrap_or(Err(Error)),
                         None => Err(Error),
                     };
                     updates.send_modify(|s| s.pbap = result.is_ok());

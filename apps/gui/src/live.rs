@@ -599,9 +599,6 @@ impl Live {
     }
 
     fn show_history(self: &Rc<Self>, rows: Vec<Value>, more: bool, focus: bool) {
-        if !focus && *self.rows.borrow() == rows && self.detail.first_child().is_some() {
-            return;
-        }
         let Some(target) = self.target.borrow().clone() else {
             return;
         };
@@ -624,6 +621,18 @@ impl Live {
             _ if rows.iter().any(|r| r["suspected_group"] == true) => "Group".into(),
             _ => "Unknown source".into(),
         };
+        // A contact refresh can rename an open thread without changing its rows.
+        if !focus
+            && *self.rows.borrow() == rows
+            && self
+                .detail
+                .first_child()
+                .and_then(|h| h.first_child())
+                .and_downcast::<Label>()
+                .is_some_and(|l| l.text() == title)
+        {
+            return;
+        }
         header.append(&wrapped(&title, "title-2"));
         if let Target::Address(a) = &target
             && title != *a
@@ -763,6 +772,36 @@ pub(super) fn exercise() {
         .unwrap()
         .emit_clicked();
     wait_for(|| ui.drafts.borrow().values().any(|d| d.loaded()));
+    ui.action(
+        Some(1),
+        Method::RefreshContactsWithEmail { revision: 1 },
+        "Updating phone…",
+    );
+    wait_for(|| {
+        ui.detail
+            .first_child()
+            .and_then(|h| h.first_child())
+            .and_downcast::<Label>()
+            .is_some_and(|l| l.text() == "Fixture")
+    });
+    ui.new_message();
+    let dialog = ui.dialog.borrow().clone().unwrap();
+    wait_for(|| dialog.is_mapped());
+    let entry = gtk::prelude::GtkWindowExt::focus(&dialog)
+        .and_then(|focus| focus.ancestor(gtk::Entry::static_type()))
+        .and_downcast::<gtk::Entry>()
+        .expect("destination focused");
+    entry.set_text("invalid");
+    entry.emit_activate();
+    assert!(ui.dialog.borrow().is_some());
+    entry.set_text(" test@example.invalid ");
+    entry.emit_activate();
+    assert!(ui.dialog.borrow().is_none());
+    assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    wait_for(|| {
+        find(ui.detail.upcast_ref(), "Queue…").is_some()
+            && ui.drafts.borrow().values().all(|d| d.loaded())
+    });
     let buffer = ui.drafts.borrow().values().next().unwrap().test_buffer();
     buffer.set_text("α\n☕");
     wait_for(|| SAVES.load(SeqCst) > 0 && ui.drafts.borrow().values().all(|d| d.saved()));

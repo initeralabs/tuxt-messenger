@@ -24,6 +24,40 @@ impl Live {
             );
             connect.connect_clicked(|b| b.set_sensitive(false));
             self.top.append(&connect);
+            let check = std::env::var("TUXT_CHECK_CONTACTS");
+            if matches!(check.as_deref(), Ok("1" | "email")) {
+                let email = check.as_deref() == Ok("email");
+                let refresh = Button::with_label(if email {
+                    "Refresh including email addresses"
+                } else {
+                    "Refresh shared contacts"
+                });
+                refresh.connect_clicked(glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |button| {
+                        if let Some(rev) = ui.revision()
+                            && button.is_sensitive()
+                            && !ui.busy.get()
+                            && ui.data.borrow().as_ref().is_some_and(|v| {
+                                v.status["validation"].is_object() && v.status["map"] == true
+                            })
+                        {
+                            button.set_sensitive(false);
+                            ui.action(
+                                Some(rev),
+                                if email {
+                                    Method::RefreshContactsWithEmail { revision: rev }
+                                } else {
+                                    Method::Contacts { refresh: true }
+                                },
+                                "Updating phone…",
+                            );
+                        }
+                    }
+                ));
+                self.top.append(&refresh);
+            }
             return;
         }
         let new = Button::from_icon_name("document-edit-symbolic");
@@ -358,11 +392,16 @@ impl Live {
         let panel = self.panel("Phones");
         if view.selected().is_some() {
             panel.append(&wrapped("Pausing stops recovery. Review the outbox before resuming. Switching phones leaves the new selection paused.","body"));
+            panel.append(&wrapped("Standard refresh replaces cached contacts with names and numbers. Including email also stores shared email addresses for this phone. Authorized readers can access the cache.", "body"));
             for (text, method) in [
                 ("Pause", Method::Disconnect),
                 (
                     "Refresh shared contacts",
                     Method::Contacts { refresh: true },
+                ),
+                (
+                    "Refresh including email addresses",
+                    Method::RefreshContactsWithEmail { revision: rev },
                 ),
             ] {
                 let method = RefCell::new(Some(method));

@@ -159,3 +159,49 @@ covers native code. The additional Cargo license exception for subtle 2.6.1
 is limited to that version. This BSD-3-Clause dependency of the digest stack
 requires preserving notices and the disclaimer and observing non-endorsement
 terms in distributions. No cloud or bridge provider is linked.
+
+## M4 disposable composition checks
+
+The separate `--validation-gui-offline` and `--validation-gui-once` flags
+require the same fresh tmpfs paths and private bus as the receive check.
+Both disable automatic recovery, deny pairing and restrict the submission
+to the sibling GTK client at selection revision one. The CLI can prepare a
+draft and inspect history. A single atomic admission is consumed before
+handling the request even if that request fails. Offline mode allows one
+consented queue request and cancellation, denying connection and immediate
+send. Once mode allows one connection and one immediate submission, denying
+queue creation. The receive-only validation digest excludes outbound rows,
+so these modes use ordinary history and outbox snapshots instead. The
+runner disables notifications and does not send or queue via the CLI.
+
+### Contact privacy
+
+The v2 method `contacts.refresh_with_email` takes the selected device
+revision and requires read and administration rights. The GTK action
+**Refresh including email addresses** requests the PBAP EMAIL field for
+one refresh. The selector follows the [PBAP field mapping](https://android.googlesource.com/platform/packages/apps/Bluetooth/%2B/8a4d25c29e685cd58171aee24326a9c307e295b3/src/com/android/bluetooth/pbap/BluetoothPbapVcardManager.java).
+The existing `contacts.list` refresh requests names and telephone numbers
+only and ignores unsolicited email fields. Successful refreshes replace
+the selected phone's encrypted contact cache. An unsuccessful refresh
+preserves it. Clients with contact read access, including authorized
+integrations, can see cached email addresses until replacement.
+
+Common visual separators are removed from explicit international contact
+numbers when the result is a valid individual number. No region is inferred.
+Conflicting names for the same shared address are omitted from lookup.
+The original MAP sender, conversation identity and send destination stay
+unchanged. Email matching uses the exact shared address. An email match
+does not identify which messaging service the phone will use.
+
+The separate `--validation-gui-delayed` mode allows one scoped GUI queue
+entry in a fresh paused store and denies immediate send. The GTK process
+cannot connect. Only a trusted sibling CLI can issue the single connection
+request after queue admission. After explicit approval the runner writes
+the reviewed message ID to a private file in the temporary directory.
+Before connecting, the daemon consumes that file and checks that the ID
+matches the sole unheld queued item on the original paused selection.
+An absent or mismatched approval blocks connection. A successful connection runs the
+ordinary queued dispatch routine once. Background recovery is disabled.
+The operator runner checks the original bond, sole daemon, unchanged single
+unheld item and paused selection before releasing it. This exercises
+explicit resume after window exit. It does not test automatic recovery.

@@ -409,7 +409,12 @@ impl Service {
                 Ok(session.response(event, revision))
             }
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
-            Method::Connect => self.connect(store, tag, None).await,
+            Method::Connect => {
+                if policy.releases_queue(&method) {
+                    self.check_release(store).await?;
+                }
+                self.connect(store, tag, None).await
+            }
             Method::Cancel { message_id } => {
                 let id = Uuid::parse_str(&message_id).map_err(|_| Error::Invalid)?;
                 Ok(receipt(store.cancel(MessageId(id)).await.map_err(storage)?))
@@ -472,14 +477,15 @@ impl Service {
                         Ok(json!({"draft_revision":draft.revision,"text":draft.body}))
                     }
                     Method::Queue { consent: false, .. } => Err(Error::Invalid),
-                    Method::Contacts { refresh } => {
-                        if refresh {
+                    Method::Contacts { .. } | Method::RefreshContactsWithEmail { .. } => {
+                        let email = matches!(method, Method::RefreshContactsWithEmail { .. });
+                        if email || matches!(method, Method::Contacts { refresh: true }) {
                             let _guard = self.session.lock().await;
                             if !self.online(scope) {
                                 return Err(Error::Offline);
                             }
                             self.check(tag).await?;
-                            let contacts = self.phone.contacts().await?;
+                            let contacts = self.phone.contacts(email).await?;
                             self.check(tag).await?;
                             store
                                 .replace_contacts(scope, contacts)
@@ -545,6 +551,60 @@ impl Service {
                 view.map(|value| session.response(value, revision))
             }
         }
+    }
+
+    // A plain CLI connect must not release an operator queue before the
+    // runner records consent for this exact item. No ordinary mode uses this file.
+    async fn check_release(&self, store: &Store) -> Result<(), Error> {
+        use std::{
+            fs,
+            io::Read,
+            os::unix::fs::{MetadataExt, OpenOptionsExt},
+        };
+        let path = self.dir.join("dispatch-once");
+        let denied = |_| Error::Forbidden;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(&path)
+            .map_err(denied)?;
+        let meta = file.metadata().map_err(denied)?;
+        if !meta.is_file()
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::getuid().as_raw()
+        {
+            return Err(Error::Forbidden);
+        }
+        fs::remove_file(path).map_err(denied)?;
+        let mut approved = Vec::new();
+        file.take(37).read_to_end(&mut approved).map_err(denied)?;
+        let registry = store.registry().await.map_err(storage)?;
+        let [route] = registry.routes.as_slice() else {
+            return Err(Error::Forbidden);
+        };
+        if registry.revision != 1
+            || registry.selected != Some(route.scope)
+            || !store.paused(route.scope).await.map_err(storage)?
+        {
+            return Err(Error::Forbidden);
+        }
+        let page = store
+            .outbox(route.scope, 0, None, 2)
+            .await
+            .map_err(storage)?;
+        let [item] = page.rows.as_slice() else {
+            return Err(Error::Forbidden);
+        };
+        if item.held
+            || item.outbound != Some(SendStatus::Queued)
+            || approved != item.id.0.to_string().as_bytes()
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
     }
 
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {

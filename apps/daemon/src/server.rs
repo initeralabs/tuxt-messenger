@@ -25,10 +25,20 @@ const SEND: u8 = 2;
 const ADMIN: u8 = 4;
 const WATCH: u8 = 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operator {
+    Immediate,
+    Offline,
+    Delayed,
+}
+
 pub struct Policy {
+    // A fresh operator process can admit one scoped GUI operation of one kind.
+    operator: Option<(Operator, AtomicBool)>,
     cli: PathBuf,
     integration: Option<integration::Grant>,
     grants: AtomicU8,
+    contact_refresh_used: Option<(bool, AtomicBool)>,
     validation_connect_used: Option<AtomicBool>,
     recovery_only: bool,
     gui_check: bool,
@@ -37,8 +47,10 @@ pub struct Policy {
 impl Policy {
     pub fn local(cli: PathBuf) -> Self {
         Self {
+            operator: None,
             cli,
             integration: None,
+            contact_refresh_used: None,
             validation_connect_used: None,
             recovery_only: false,
             gui_check: false,
@@ -48,9 +60,11 @@ impl Policy {
 
     pub fn validation(cli: PathBuf) -> Self {
         Self {
+            operator: None,
             cli,
             integration: None,
             grants: AtomicU8::new(STATUS | READ | ADMIN),
+            contact_refresh_used: None,
             validation_connect_used: Some(AtomicBool::new(false)),
             recovery_only: false,
             gui_check: false,
@@ -62,6 +76,21 @@ impl Policy {
             gui_check: true,
             grants: AtomicU8::new(STATUS | READ | ADMIN | WATCH),
             ..Self::validation(cli)
+        }
+    }
+
+    pub fn contact_validation(cli: PathBuf, email: bool) -> Self {
+        Self {
+            contact_refresh_used: Some((email, AtomicBool::new(false))),
+            ..Self::gui_validation(cli)
+        }
+    }
+
+    pub fn operator_validation(cli: PathBuf, operation: Operator) -> Self {
+        Self {
+            operator: Some((operation, AtomicBool::new(false))),
+            grants: AtomicU8::new(STATUS | READ | ADMIN | WATCH | SEND),
+            ..Self::gui_validation(cli)
         }
     }
 
@@ -77,6 +106,41 @@ impl Policy {
         let Some(used) = &self.validation_connect_used else {
             return true;
         };
+        if let Some((email, refresh)) = &self.contact_refresh_used
+            && matches!(
+                (email, method),
+                (false, Method::Contacts { refresh: true })
+                    | (true, Method::RefreshContactsWithEmail { revision: 1 })
+            )
+        {
+            return !refresh.swap(true, Ordering::AcqRel);
+        }
+        if let Some((operation, attempted)) = &self.operator {
+            match method {
+                Method::Draft { .. }
+                | Method::UpdateDraft { .. }
+                | Method::Receipt { .. }
+                | Method::Messages { .. } => return true,
+                Method::Connect if *operation == Operator::Offline => return false,
+                Method::Connect
+                    if *operation == Operator::Delayed && !attempted.load(Ordering::Acquire) =>
+                {
+                    return false;
+                }
+                Method::Cancel { .. } if *operation != Operator::Immediate => return true,
+                Method::Queue {
+                    consent: true,
+                    revision: 1,
+                    ..
+                } if *operation != Operator::Immediate => {
+                    return !attempted.swap(true, Ordering::AcqRel);
+                }
+                Method::SendScoped { revision: 1, .. } if *operation == Operator::Immediate => {
+                    return !attempted.swap(true, Ordering::AcqRel);
+                }
+                _ => {}
+            }
+        }
         if self.gui_check
             && matches!(
                 method,
@@ -132,6 +196,10 @@ impl Policy {
         self.grants.load(Ordering::Acquire) & SEND != 0
     }
 
+    pub(crate) fn releases_queue(&self, method: &Method) -> bool {
+        matches!(self.operator, Some((Operator::Delayed, _))) && matches!(method, Method::Connect)
+    }
+
     fn permits(&self, stream: &UnixStream, right: u8, scoped: bool) -> bool {
         if self.grants.load(Ordering::Acquire) & right != right {
             return false;
@@ -166,7 +234,7 @@ impl Policy {
                     && file.ino() == peer.ino()
             })
         };
-        matches(&self.cli)
+        (matches(&self.cli) && !(self.operator.is_some() && right == SEND))
             || ((self.validation_connect_used.is_none() || self.gui_check)
                 && scoped
                 && right & !(STATUS | READ | WATCH | ADMIN | SEND) == 0
@@ -197,7 +265,9 @@ fn required(method: &Method) -> u8 {
         | Method::Conversations
         | Method::Search { .. }
         | Method::Contacts { refresh: false } => READ,
-        Method::Contacts { refresh: true } => ADMIN | READ,
+        Method::Contacts { refresh: true } | Method::RefreshContactsWithEmail { .. } => {
+            ADMIN | READ
+        }
         Method::Discover { .. }
         | Method::CancelPair { .. }
         | Method::Setup
@@ -233,7 +303,10 @@ async fn connection(
             }
         };
         let right = required(&request.method);
-        let scoped = gui_method(&request.method);
+        // Only the private runner's sibling CLI can release a delayed check.
+        // The GUI may review/cancel the entry but cannot bring the route online.
+        let release = policy.releases_queue(&request.method);
+        let scoped = !release && gui_method(&request.method);
         let admitted =
             policy.permits(&stream, right, scoped) && policy.admit_method(&request.method);
         let submission = matches!(
@@ -254,6 +327,9 @@ async fn connection(
                 method => service.handle(method, &policy, &mut session).await,
             }
         };
+        if release && result.is_ok() && policy.permits(&stream, right, scoped) {
+            service.dispatch_queued(policy.clone()).await;
+        }
         // A watch can block between admission and reply.
         if !policy.permits(&stream, right, scoped) {
             // An admitted submission may already be durable or written to the
@@ -311,6 +387,24 @@ pub async fn serve(
 
 #[test]
 fn validation_restricts_methods_and_never_retries() {
+    let contacts = Policy::contact_validation(PathBuf::new(), false);
+    let email = Policy::contact_validation(PathBuf::new(), true);
+    let opt_in = Method::RefreshContactsWithEmail { revision: 1 };
+    assert!(!contacts.admit_method(&opt_in));
+    assert!(!email.admit_method(&Method::Contacts { refresh: true }));
+    assert!(email.admit_method(&opt_in));
+    assert!(!email.admit_method(&opt_in));
+    assert!(!contacts.can_send());
+    assert!(contacts.admit_method(&Method::Contacts { refresh: true }));
+    assert!(!contacts.admit_method(&Method::Contacts { refresh: true }));
+    assert!(contacts.admit_method(&Method::Contacts { refresh: false }));
+    let immediate = Policy::operator_validation(PathBuf::new(), Operator::Immediate);
+    let offline = Policy::operator_validation(PathBuf::new(), Operator::Offline);
+    let delayed = Policy::operator_validation(PathBuf::new(), Operator::Delayed);
+    assert!(!delayed.admit_method(&Method::Connect));
+    assert!(!offline.admit_method(&Method::Connect));
+    assert!(immediate.admit_method(&Method::Connect));
+    assert!(!immediate.admit_method(&Method::Connect));
     let policy = Policy::validation(PathBuf::new());
     let gui = Policy::gui_validation(PathBuf::new());
     assert!(!gui.can_send());
@@ -325,6 +419,7 @@ fn validation_restricts_methods_and_never_retries() {
         },
         Method::Unlock,
         Method::Contacts { refresh: true },
+        Method::RefreshContactsWithEmail { revision: 1 },
         Method::Messages { address: None },
         Method::Queue {
             recipient: String::new(),
@@ -345,9 +440,31 @@ fn validation_restricts_methods_and_never_retries() {
             revision: 1,
         },
     ] {
+        if matches!(method, Method::Messages { .. }) {
+            assert!(offline.admit_method(&method) && immediate.admit_method(&method));
+            assert!(!policy.admit_method(&method) && !gui.admit_method(&method));
+            continue;
+        }
+        assert_eq!(
+            immediate.admit_method(&method),
+            matches!(method, Method::SendScoped { .. })
+        );
+        assert_eq!(
+            offline.admit_method(&method),
+            matches!(method, Method::Queue { .. })
+        );
+        assert!(!immediate.admit_method(&method));
+        assert!(!offline.admit_method(&method));
+        assert_eq!(
+            delayed.admit_method(&method),
+            matches!(method, Method::Queue { .. })
+        );
+        assert!(!delayed.admit_method(&method));
         assert!(!policy.admit_method(&method));
         assert!(!gui.admit_method(&method));
     }
+    assert!(delayed.admit_method(&Method::Connect));
+    assert!(!delayed.admit_method(&Method::Connect));
     assert!(policy.admit_method(&Method::Connect));
     assert!(policy.admit_method(&Method::Disconnect));
     assert!(!policy.admit_method(&Method::Connect));
@@ -385,6 +502,17 @@ fn gui_requires_current_trusted_sibling_and_scoped_requests() {
     assert!(!policy.sibling(&fs::metadata(&gui).unwrap(), uid, READ, true));
     fs::set_permissions(&gui, fs::Permissions::from_mode(0o755)).unwrap();
     let gui_peer = fs::metadata(&gui).unwrap();
+    for mode in [Operator::Immediate, Operator::Offline, Operator::Delayed] {
+        let operator = Policy::operator_validation(cli.clone(), mode);
+        let release = operator.releases_queue(&Method::Connect);
+        assert_eq!(release, mode == Operator::Delayed);
+        assert_eq!(operator.sibling(&gui_peer, uid, ADMIN, !release), !release);
+        assert!(operator.sibling(&fs::metadata(&cli).unwrap(), uid, ADMIN, !release));
+        assert!(operator.sibling(&gui_peer, uid, SEND, true));
+        assert!(!operator.sibling(&gui_peer, uid, SEND, false));
+        assert!(!operator.sibling(&fs::metadata(&cli).unwrap(), uid, SEND, true));
+        assert!(operator.sibling(&fs::metadata(&cli).unwrap(), uid, READ | SEND, true));
+    }
     assert!(policy.sibling(&gui_peer, uid, READ | WATCH, true));
     assert!(policy.sibling(&gui_peer, uid, ADMIN | READ, true));
     assert!(policy.sibling(&gui_peer, uid, SEND, true));

@@ -45,7 +45,25 @@ pub const SAMPLE: &[Conversation] = &[
     Conversation {
         name: "Workshop",
         route: Route::Direct("Demo line 02"),
-        events: &[(false, "09:30", "The frames arrived this morning.")],
+        events: &[
+            (false, "08:30", "Do you have the gallery measurements?"),
+            (true, "08:32", "Yes. The back wall has room for six prints."),
+            (false, "08:34", "Shall we hang them in pairs?"),
+            (
+                true,
+                "08:35",
+                "That works. The river series can go in the middle.",
+            ),
+            (false, "08:40", "I’ll bring the level and a pencil."),
+            (true, "08:42", "There’s a ladder in the storeroom."),
+            (false, "08:45", "Which labels did we choose?"),
+            (true, "08:46", "The cream ones with the smaller type."),
+            (false, "08:50", "I’ll print a few extras."),
+            (true, "09:10", "Thanks. I’ll set up the work table."),
+            (false, "09:15", "Is there space for the packaging?"),
+            (true, "09:18", "Under the table should be fine."),
+            (false, "09:30", "The frames arrived this morning."),
+        ],
     },
     Conversation {
         name: "Unknown source",

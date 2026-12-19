@@ -9,6 +9,7 @@ pub struct Card {
     pub family: Option<String>,
     pub given: Option<String>,
     pub phones: Vec<String>,
+    pub emails: Vec<String>,
 }
 
 impl Card {
@@ -17,10 +18,11 @@ impl Card {
             .into_iter()
             .flatten()
             .any(|s| !s.trim().is_empty())
-            && self
-                .phones
-                .iter()
-                .any(|s| s.bytes().any(|b| b.is_ascii_digit()))
+            && (!self.emails.is_empty()
+                || self
+                    .phones
+                    .iter()
+                    .any(|s| s.bytes().any(|b| b.is_ascii_digit())))
     }
 }
 
@@ -48,7 +50,7 @@ fn components(value: &str, structured: bool) -> Result<Vec<String>, Error> {
     Ok(parts)
 }
 
-pub(super) fn page(data: &[u8], limit: u16) -> Result<Vec<Card>, Error> {
+pub(super) fn page(data: &[u8], limit: u16, include_email: bool) -> Result<Vec<Card>, Error> {
     let text = std::str::from_utf8(data).map_err(|_| Bad)?;
     let mut lines = text.lines().peekable();
     let mut cards = Vec::new();
@@ -115,7 +117,12 @@ pub(super) fn page(data: &[u8], limit: u16) -> Result<Vec<Card>, Error> {
                     card.given = parts.next();
                 }
                 "FN" | "N" => return Err(Bad),
-                "TEL" if !value.is_empty() => card.phones.push(value.into()),
+                "TEL" if !value.is_empty() && !value.contains('@') => {
+                    card.phones.push(value.into())
+                }
+                "EMAIL" if include_email && !value.trim().is_empty() => {
+                    card.emails.push(value.trim().into())
+                }
                 _ => (),
             }
         }

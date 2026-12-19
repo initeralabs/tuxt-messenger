@@ -718,3 +718,45 @@ async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
     assert!(fourth.call(Method::Status).await.unwrap()["map"] == true);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn operator_release_requires_one_matching_approval_before_connect() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    client.call(Method::Disconnect).await.unwrap();
+    let item = client.call(queued(&token(), 1, true)).await.unwrap();
+    let operator = Arc::new(Policy::operator_validation(
+        std::env::current_exe().unwrap(),
+        server::Operator::Delayed,
+    ));
+    let mut session = crate::service::Session::default();
+    server.service.hello(&mut session, 2).await.unwrap();
+    let path = base.path().join("tuxt/dispatch-once");
+    for approval in [
+        None,
+        Some(token()),
+        Some(item["message_id"].as_str().unwrap().to_owned()),
+    ] {
+        if let Some(value) = &approval {
+            std::fs::write(&path, value).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        }
+        let result = server
+            .service
+            .handle(Method::Connect, &operator, &mut session)
+            .await;
+        if approval.as_deref() == item["message_id"].as_str() {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::Forbidden)));
+            assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+        }
+        assert!(!path.exists());
+    }
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.service.dispatch_queued(operator).await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}

@@ -18,6 +18,7 @@ impl Session {
                 || matches!(
                     method,
                     Method::Desktop { .. }
+                        | Method::RefreshContactsWithEmail { .. }
                         | Method::Devices
                         | Method::Discover { .. }
                         | Method::CancelPair { .. }
@@ -60,6 +61,7 @@ impl Session {
             | Method::UpdateDraft { revision, .. }
             | Method::Queue { revision, .. }
             | Method::Desktop { revision, .. }
+            | Method::RefreshContactsWithEmail { revision }
             | Method::WatchScoped { revision, .. }
             | Method::SendScoped { revision, .. }
             | Method::SelectDevice { revision, .. }

@@ -220,6 +220,7 @@ async fn private_click_opens_once_without_sending_identity_over_the_bus() {
     let state = Arc::new(Mutex::new(State::default()));
     let id = MessageId(Uuid::now_v7());
     let action = Action {
+        isolated_activation: None,
         state: state.clone(),
         revision: 1,
         id,
@@ -288,4 +289,86 @@ async fn preview_choice_persists_and_bad_configuration_fails_closed() {
     assert!(reopened.configure(None).await.unwrap() == "sender");
     fs::write(&desktop.file, "bad").unwrap();
     assert!(Desktop::new(dir.path()).configure(None).await.unwrap() == "off");
+}
+
+// Explicit operator check only. The real bus never receives Activate.
+#[tokio::test]
+#[ignore = "private desktop via tools/m4-alert.bash"]
+async fn operator_desktop_alert() {
+    let mode = std::env::var("TUXT_CHECK_ALERT").unwrap();
+    assert!(matches!(mode.as_str(), "click" | "locked" | "fixture"));
+    let (_bus, address) = private_bus();
+    let (activated, mut events) = mpsc::unbounded_channel();
+    let (tx, mut alerts) = mpsc::unbounded_channel();
+    let application = Builder::address(address.as_str())
+        .unwrap()
+        .name("org.tuxt.Messenger")
+        .unwrap()
+        .serve_at("/org/tuxt/Messenger", Application(activated))
+        .unwrap()
+        .name("org.freedesktop.Notifications")
+        .unwrap()
+        .serve_at("/org/freedesktop/Notifications", Notifications(tx, true))
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let isolated = Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let desktop = if mode == "fixture" {
+        isolated.clone()
+    } else {
+        Connection::session().await.unwrap()
+    };
+    if mode == "locked" {
+        assert!(!unlocked(&desktop).await, "unsafe lock indication");
+        notify(&desktop, "full", None, async {
+            panic!("unexpected preview load")
+        })
+        .await
+        .unwrap();
+        return;
+    }
+    let state = Arc::new(Mutex::new(State::default()));
+    let id = MessageId(Uuid::now_v7());
+    let action = Action {
+        isolated_activation: Some(isolated),
+        state: state.clone(),
+        revision: 1,
+        id,
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    notify(&desktop, "private", Some(action), async {
+        panic!("unexpected preview load")
+    })
+    .await
+    .unwrap();
+    if mode == "fixture" {
+        assert!(alerts.try_recv().unwrap() == PRIVATE);
+        application
+            .emit_signal(
+                None::<&str>,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(1u32, "default"),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        timeout(Duration::from_secs(11), events.recv())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut state = state.lock().await;
+    let session = Arc::new(());
+    assert!(state.update(1, &session, None) == Some(id));
+    assert!(state.update(1, &session, None).is_none());
 }
