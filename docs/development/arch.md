@@ -1,7 +1,7 @@
 # Arch CLI preview
 
 For local testing from an authenticated checkout only. Run `cargo fetch --locked`
-in the repository before an offline build. With base-devel, Python 3, Rust and Cargo,
+in the repository before an offline build. With base-devel, Python 3.11+, Rust and Cargo,
 OpenSSL, D-Bus, BlueZ and systemd available, run `makepkg` as a normal user
 from `packaging/arch`. Install both resulting packages together with
 `pacman -U` as administrator. The CLI requires its matching daemon build.
@@ -69,13 +69,42 @@ copyright and notice files verbatim, including nested notices for optional
 components. Review native dependencies, generated code and actual linked
 components separately. The file checks cannot establish legal completeness.
 
-The locked Linux dependency review found four daemon attribution items to resolve
-before distribution. Obtain the matching upstream texts for bluesdp 0.1.1,
-custom_debug 0.6.2 and custom_debug_derive 0.6.2, whose crate archives lack
-license files. Verify macaddr 1.0.1 separately because both license filenames
-contain Apache text. The packaging test compares the installed SQLCipher
-notice byte for byte with the locked native source. Cargo license checks
-alone do not verify the distribution bundle.
+The daemon bundle selects Apache-2.0 for three reviewed archives that
+expressly offer `Apache-2.0 OR MIT`. The generator checks the registry,
+locked archive checksum, original manifest hash and license expression.
+Changes to those inputs require fresh review.
+
+- `custom_debug` and `custom_debug_derive` 0.6.2 both declare that choice
+  in their original manifests at [the recorded source revision](https://github.com/panicbit/custom_debug/tree/5e3d98809be2b621160122720828b69ac9d335c2).
+  Neither archive supplies a license or notice file. Tuxt includes
+  [the SPDX Apache-2.0 text](../../packaging/arch/attribution/Apache-2.0.txt)
+  copied verbatim from `/usr/share/licenses/spdx/Apache-2.0.txt` in Arch
+  `licenses 20240728-1`. The bundle identifies this separately supplied copy.
+- `macaddr` 1.0.1 offers Apache-2.0 in its manifest and
+  [README](https://github.com/svartalf/rust-macaddr/tree/4d23e48e8e16404b79c2a112acd72c462f92ba1e).
+  The bundle uses its complete `LICENSE-APACHE`, including its copyright
+  statement, and preserves the identical file named `LICENSE-MIT`.
+  Both files must match the reviewed hash.
+
+**Publication remains blocked on the upstream copyright notice for
+`bluesdp` 0.1.1.** The [original manifest](https://github.com/gnufood/bluesdp/blob/559a34ca7276d059605978ff60d2ba8c09fed227/Cargo.toml)
+declares MIT. Cargo marked the checkout dirty, so we compared Git blob
+IDs for the original manifest and all 14 Rust files with the
+[recorded tree](https://github.com/gnufood/bluesdp/tree/559a34ca7276d059605978ff60d2ba8c09fed227).
+All matched. Neither the published crate nor the upstream tree included
+a copyright notice or license file. The public repository had no
+alternate branch, tag or issue supplying one at review time.
+
+The daemon preview includes [supplemental MIT terms](../../packaging/arch/attribution/bluesdp-MIT.txt)
+using the permission and warranty text from the cached serde LICENSE-MIT,
+consistent with the [MIT license](https://opensource.org/license/mit).
+The generator pins the archive, original manifest, source tree and
+supplement. A new upstream notice requires review. Keep strict mode
+failing until the maintainer can verify the missing attribution.
+Do not infer a copyright holder from an account or commit author.
+
+The packaging test also checks the installed SQLCipher notice byte for
+byte against the locked native source.
 
 ## Local verification
 

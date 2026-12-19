@@ -15,7 +15,7 @@ import time
 
 
 @contextmanager
-def running(env, *args, secret=None, capture=False):
+def running(env, *args, secret=None, capture=False, drain=10):
     output = subprocess.PIPE if capture else subprocess.DEVNULL
     child = subprocess.Popen(args, env=env, stdin=subprocess.PIPE,
                              stdout=output, stderr=output)
@@ -28,7 +28,7 @@ def running(env, *args, secret=None, capture=False):
         if child.poll() is None:
             child.terminate()
             try:
-                child.wait(timeout=10)
+                child.wait(timeout=drain)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()

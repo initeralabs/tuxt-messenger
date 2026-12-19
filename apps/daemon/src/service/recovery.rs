@@ -37,13 +37,45 @@ impl Service {
         let mut retry = Backoff::default();
         while !self.stopping.load(Ordering::Acquire) {
             tokio::time::sleep(TICK).await;
-            if self.recovery_step(&mut retry).await {
+            if self.recovery_step(&mut retry).await && self.observed.is_none() {
                 self.dispatch_queued(policy.clone()).await;
             }
         }
     }
 
-    #[cfg(test)]
+    // A single production recovery tick, without the outbound worker. Admission
+    // requires the exact bond from the private wrapper and an empty outbox.
+    pub(crate) async fn check_recovery_target(&self, expected: &[u8]) -> Result<(), Error> {
+        if self.observed.is_none() {
+            return Err(Error::Forbidden);
+        }
+        let history = self.history.read().await;
+        let (store, tag) = history.as_ref().ok_or(Error::Locked)?;
+        self.check(tag).await?;
+        let registry = store.registry().await.map_err(storage)?;
+        let [route] = registry.routes.as_slice() else {
+            return Err(Error::Conflict);
+        };
+        if registry.selected != Some(route.scope)
+            || !route.locator.as_bytes().eq_ignore_ascii_case(expected)
+            || store.paused(route.scope).await.map_err(storage)?
+            || !store
+                .outbox(route.scope, 0, None, 1)
+                .await
+                .map_err(storage)?
+                .rows
+                .is_empty()
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn recover_once(&self) {
+        tokio::time::sleep(TICK).await;
+        self.recovery_tick().await;
+    }
+
     pub(crate) async fn recovery_tick(&self) -> bool {
         self.recovery_step(&mut Backoff::default()).await
     }
@@ -65,7 +97,7 @@ impl Service {
             return false;
         }
         let status = self.phone.status();
-        if status.permission_required && status.scope == Some(route.scope) {
+        if status.denied_for(route.scope) {
             let _ = store.set_paused(route.scope, true).await;
             return false;
         }
@@ -89,13 +121,27 @@ impl Service {
         {
             return false;
         }
+        // In receive-only validation a rescan must establish its own ID set.
+        if let Some(observed) = &self.observed {
+            if !matches!(store.registry().await, Ok(r) if r.routes.len() == 1)
+                || !matches!(store.outbox(route.scope, 0, None, 1).await, Ok(p) if p.rows.is_empty())
+            {
+                return false;
+            }
+            observed.lock().await.clear();
+        }
         // Reuse the saved bond only. Recovery must never initiate pairing.
-        let connected = self.phone.connect(&route, false).await;
+        // A scan can finish during the asynchronous vault and store checks.
+        if self.phone.status().denied_for(route.scope) {
+            let _ = store.set_paused(route.scope, true).await;
+            return false;
+        }
+        let connected = self.phone.recover(&route).await;
         let mut random = [0u8];
         let _ = getrandom::fill(&mut random);
         retry.attempted(Instant::now(), random[0]);
         if connected.is_err() {
-            if self.phone.status().permission_required {
+            if self.phone.status().denied_for(route.scope) {
                 let _ = store.set_paused(route.scope, true).await;
             }
             return false;

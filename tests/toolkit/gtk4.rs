@@ -55,6 +55,7 @@ fn main() {
         root.append(&notice);
         let toggle = schedule.downgrade();
         let editor = draft.clone();
+        let announcer = summary.clone();
         let redraw = move |state: &Model| {
             summary.set_label(&state.summary());
             log.buffer()
@@ -128,7 +129,7 @@ fn main() {
                         let accent = p.accent;
                         let surface = format!("background-color: #{base:06x}; color: #{text:06x};");
                         let outline = format!("outline-color: #{accent:06x};");
-                        css.load_from_data(&format!(
+                        css.load_from_string(&format!(
                             "window, textview text {{ {surface} }} button:focus {{ {outline} }}"
                         ));
                     }
@@ -141,11 +142,11 @@ fn main() {
 
         let act = move |action| {
             let mut state = model.borrow_mut();
-            state.apply(action);
+            let announcement = state.apply(action);
             match action {
                 Action::Middle => adj.set_value((adj.upper() - adj.page_size()) / 2.),
                 Action::Theme => {
-                    css.load_from_data("");
+                    css.load_from_string("");
                     gtk4::Settings::default()
                         .unwrap()
                         .set_gtk_application_prefer_dark_theme(state.dark)
@@ -161,6 +162,9 @@ fn main() {
             }
             drop(state);
             title(&adj);
+            if let Some(message) = announcement {
+                announcer.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
+            }
         };
         for chunk in ACTIONS.chunks(3) {
             let line = Box::new(Orientation::Horizontal, 4);

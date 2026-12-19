@@ -88,10 +88,14 @@ impl Phone for Fake {
         if pair {
             assert!(!s.map);
         }
+        s.permission_required = false;
         s.scope = Some(route.scope);
         s.paired = true;
         s.map = true;
         Ok(())
+    }
+    async fn recover(&self, route: &Route) -> Result<(), Error> {
+        self.connect(route, false).await
     }
     async fn disconnect(&self) -> Result<(), Error> {
         *self.status.lock().unwrap() = Status::default();
@@ -698,4 +702,99 @@ async fn unlock_rechecks_the_selection_before_publishing_reopened_history() {
     assert!(fresh.call(Method::Devices).await.unwrap()["revision"] == 2);
     fresh.call(Method::Unlock).await.unwrap();
     server.stop().await;
+}
+
+#[tokio::test]
+async fn validation_compares_observed_ids_across_encrypted_restart() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let policy = Arc::new(Policy::validation(std::env::current_exe().unwrap()));
+    let mut prior = None;
+    let locator = Uuid::now_v7().as_bytes()[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    for mode in [Mode::Create, Mode::Existing] {
+        let service =
+            Arc::new(Service::new(base.path().to_owned(), fake.clone(), fake.clone()).validation());
+        service.open(mode, false).await.unwrap();
+        let mut session = crate::service::Session::default();
+        service.hello(&mut session, 2).await.unwrap();
+        if mode == Mode::Create {
+            let saved = service
+                .handle(
+                    Method::SaveDevice {
+                        locator: locator.clone(),
+                    },
+                    &policy,
+                    &mut session,
+                )
+                .await
+                .unwrap();
+            service
+                .handle(
+                    Method::SelectDevice {
+                        device_id: saved["device_id"].as_str().unwrap().into(),
+                        revision: 0,
+                    },
+                    &policy,
+                    &mut session,
+                )
+                .await
+                .unwrap();
+        }
+        let before = service
+            .handle(Method::Status, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(before["paused"] == true && before["validation"]["observed"] == false);
+        service
+            .handle(Method::Connect, &policy, &mut session)
+            .await
+            .unwrap();
+        service
+            .check_recovery_target(locator.as_bytes())
+            .await
+            .unwrap();
+        assert!(service.check_recovery_target(b"wrong").await.is_err());
+        let observation = prior
+            .as_ref()
+            .map(|(_, obs): &(serde_json::Value, Observation)| obs.clone())
+            .unwrap_or_else(|| incoming(&fake));
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(Event::Observation {
+            generation: 0,
+            live: false,
+            observation: observation.clone(),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        service.receive(rx).await;
+        service
+            .handle(Method::Disconnect, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(
+            service
+                .check_recovery_target(locator.as_bytes())
+                .await
+                .is_err()
+        );
+        let after = service
+            .handle(Method::Status, &policy, &mut session)
+            .await
+            .unwrap();
+        assert!(after["validation"]["matched"] == true);
+        if let Some((first, _)) = &prior {
+            assert!(before["validation"]["identity"] == first["validation"]["identity"]);
+            assert!(before["sequence"] == first["sequence"] && after == *first);
+        } else {
+            assert!(before["validation"]["empty"] == true);
+            prior = Some((after, observation));
+        }
+        service.shutdown().await.unwrap();
+    }
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
 }

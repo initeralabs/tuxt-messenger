@@ -74,9 +74,38 @@ detection. A suspend during a write cannot establish whether it reached
 the phone. Never retry an uncertain result. Each connection attempt renews
 the MNS registration because a BlueZ restart can invalidate the previous one.
 Adapter failures surface through BlueZ checks and bounded periodic scans.
-Polling also covers missed MNS callbacks. A blocked device or explicit
+Polling also covers missed MNS callbacks.
+
+On a connected device with `ServicesResolved=false`, automatic recovery
+gives BlueZ 30 seconds from the first unresolved sample. This local
+grace period cannot establish iOS readiness. The actor returns immediately
+and the existing backoff determines when the next attempt runs. Only
+automatic attempts on the same scope can share this timer. A disconnect
+sample, resolved sample, read error during the readiness check, explicit
+connection, pause, detected suspend or successful connection clears it.
+
+Once the grace period expires, a still-unresolved sample permits a direct
+MAP service lookup over SDP. A disconnected paired phone can still come
+up during SDP. Every attempt requires a fresh MAP channel, the expected
+RFCOMM peer and at least medium link security. Before OBEX, recovery
+rechecks pairing, block, connection and service state. A missing property
+or disconnection stops that attempt. If opening the secure stream
+brings a disconnected phone up with unresolved services, retain that
+stream and sample readiness once a second for up to 30 seconds within
+the existing opening timeout. This avoids dropping the connection that
+may keep discovery alive. Check for suspend before starting OBEX.
+An already resolved link that becomes unresolved during open defers
+to a subsequent attempt. Recovery never
+forces a Bluetooth reconnect, changes the pairing or resets the adapter.
+Explicit connect and pairing retain their existing transport policy.
+
+A blocked device or explicit
 unauthorized or forbidden MAP connection or listing response stops retries
-until user action. Disconnect cleanup preserves the scoped denial until
+until user action. Notification registration and folder navigation also
+honor these denials. Both the daemon after key validation and the provider
+when dequeuing recovery recheck the selected scope for a late denial.
+A failed connection cannot transfer a previous phone’s denial to the
+selected phone. Disconnect cleanup preserves the scoped denial until
 recovery can persist the pause. Other transport failures back off from five seconds
 to 160 seconds with up to 50 percent jitter. An individual refused retrieval
 keeps the history gap visible. No profile proves complete sync.
@@ -168,8 +197,8 @@ Repeat the checks against the exact revision proposed for publication.
   byte-identical after reinstall and removal. No system
   packages or user services were changed.
   Both archives include reproducible third-party notice bundles. The
-  [Arch guide](arch.md) lists four outstanding daemon attribution checks.
-  The strict distribution check fails until these are resolved.
+  [Arch guide](arch.md) lists one outstanding daemon attribution check.
+  The strict distribution check fails pending the bluesdp notice.
 - Checkpoint 6 remains open. Complete interactive evaluation of the
   [toolkit fixtures](../decisions/toolkit-preview.md) after the scripted
   keyboard, clipboard, palette, scaling and accessibility checks. The
@@ -187,3 +216,20 @@ Repeat the checks against the exact revision proposed for publication.
   Rehearse update and removal on an isolated Arch login before publication.
   No hosted CI has run for these changes. Publication and a milestone
   change still require maintainer review.
+
+## Hardware validation in progress
+
+The development tree based on `53d24bb` passed 211 locked workspace
+tests, a serial rerun of 32 storage tests, formatting, strict Clippy,
+dependency license policy, daemon and CLI build, synthetic M2 and M3
+operator tests, packaging checks, SDK fixture tests and isolated desktop
+smoke. The paused sender and physical recovery rehearsals used synthetic
+phones and passed cleanup. The separate strict notice check still
+reports a missing copyright notice for bluesdp 0.1.1. The [upstream
+review](arch.md) verified the manifest and all Rust sources and added
+supplemental MIT terms to the daemon preview.
+
+See the [hardware record](../research/hardware.md#m3-cli-preview--remaining-validation)
+for results and limitations on one pairing through Step 32. Follow the
+[private submission procedure](m3-daemon-validation.md#31--controlled-individual-submission)
+for each separately approved attempt. Never infer consent from a past run.

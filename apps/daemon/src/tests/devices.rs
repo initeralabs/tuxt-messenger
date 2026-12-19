@@ -471,3 +471,46 @@ async fn legacy_wire_access_ends_as_soon_as_a_second_phone_is_saved() {
     assert!(client.call(Method::Status).await.unwrap()["sequence"] == 0);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn recovery_does_not_reopen_after_denial_during_vault_check() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    fake.status.lock().unwrap().map = false;
+    fake.deny_map_on_fetch.store(true, Ordering::Release);
+    assert!(!server.service.recovery_tick().await);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status["permission_required"] == true && status["paused"] == true);
+    assert!(status.get("denial_stage").is_none());
+    assert!(status.get("unresolved_probe").is_none());
+    client.call(Method::Connect).await.unwrap();
+    assert!(server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 2);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    {
+        let mut status = fake.status.lock().unwrap();
+        status.scope.as_mut().unwrap().device = Uuid::now_v7();
+        status.permission_required = true;
+        status.map = false;
+    }
+    fake.refuse_connection.store(true, Ordering::Release);
+    assert!(!server.service.recovery_tick().await);
+    assert!(client.call(Method::Connect).await.is_err());
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status["paused"] == false && status["permission_required"] == false);
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}

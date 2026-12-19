@@ -33,15 +33,23 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Default, Clone, Copy)]
 pub struct Status {
     pub permission_required: bool,
+    denial: Option<Denial>,
     pub paired: bool,
     pub map: bool,
     pub mns: bool,
     pub pbap: bool,
     pub ancs: bool,
     pub gap: bool,
+    /// A timer-driven scan finished without a gap on this connection.
+    pub polled: bool,
+    /// This connection attempt started direct SDP after the discovery grace.
+    pub unresolved_probe: bool,
+    /// A previously disconnected bond came up during the secure open.
+    pub waiting_on_stream: bool,
     pub scope: Option<Scope>,
     generation: u64,
     suspend_time: Duration,
+    resolving_since: Option<tokio::time::Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +68,55 @@ fn suspend_time() -> Duration {
     Duration::try_from(boot - active).unwrap_or_default()
 }
 
+#[derive(Clone, Copy)]
+enum Denial {
+    Blocked,
+    Handshake,
+    Navigation,
+    Notifications,
+    Listing,
+}
+
 impl Status {
+    fn deny(&mut self, reason: Denial) {
+        self.permission_required = true;
+        self.denial = Some(reason);
+    }
+
+    pub fn denied_for(&self, scope: Scope) -> bool {
+        self.scope == Some(scope) && self.permission_required
+    }
+
+    /// Fixed categories only. No remote error text or device identifiers.
+    pub fn denial_stage(&self) -> Option<&'static str> {
+        self.denial.map(|reason| match reason {
+            Denial::Blocked => "blocked",
+            Denial::Handshake => "handshake",
+            Denial::Navigation => "navigation",
+            Denial::Notifications => "notifications",
+            Denial::Listing => "listing",
+        })
+    }
+
+    fn opening(self, scope: Scope, generation: u64, mode: ConnectMode, sleep: Duration) -> Self {
+        let continuing = mode == ConnectMode::Recovery
+            && self.scope == Some(scope)
+            && !self.permission_required
+            && !self.slept_since_open(sleep);
+        Self {
+            generation,
+            scope: Some(scope),
+            suspend_time: sleep,
+            gap: true,
+            resolving_since: if continuing {
+                self.resolving_since
+            } else {
+                None
+            },
+            ..Self::default()
+        }
+    }
+
     fn slept_since_open(&self, now: Duration) -> bool {
         now.saturating_sub(self.suspend_time) > Duration::from_millis(50)
     }
@@ -111,8 +167,15 @@ pub fn valid_message(recipient: &str, body: &str) -> bool {
 pub type DispatchGuard = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
 
 type Reply<T> = oneshot::Sender<Result<T>>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectMode {
+    Pair,
+    Explicit,
+    Recovery,
+}
+
 enum Command {
-    Connect(String, Scope, bool, Reply<()>),
+    Connect(String, Scope, ConnectMode, Reply<()>),
     Sync(Reply<()>),
     Contacts(Reply<Vec<(String, String)>>),
     Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
@@ -145,7 +208,17 @@ impl Provider {
     }
 
     pub async fn connect(&self, locator: String, scope: Scope, pair: bool) -> Result<()> {
-        self.request(|tx| Command::Connect(locator, scope, pair, tx))
+        let mode = if pair {
+            ConnectMode::Pair
+        } else {
+            ConnectMode::Explicit
+        };
+        self.request(|tx| Command::Connect(locator, scope, mode, tx))
+            .await
+    }
+
+    pub async fn recover(&self, locator: String, scope: Scope) -> Result<()> {
+        self.request(|tx| Command::Connect(locator, scope, ConnectMode::Recovery, tx))
             .await
     }
 
@@ -291,23 +364,25 @@ async fn run(
         if link.is_some() && !updates.borrow().after_sleep(suspend_time()).map {
             offline(&mut link, &updates);
         }
+        let scheduled = matches!(&work, Work::Poll);
         match work {
             Work::Command(command) => match command {
                 None => break,
-                Some(Command::Connect(locator, scope, pair, tx)) => {
+                Some(Command::Connect(locator, scope, mode, tx)) => {
+                    // A listing may have been refused while recovery was queued.
+                    // Only an explicit action can clear the same route's denial.
+                    if mode == ConnectMode::Recovery && updates.borrow().denied_for(scope) {
+                        let _ = tx.send(Err(Error));
+                        continue;
+                    }
                     generation += 1;
                     link.take();
-                    updates.send_replace(Status {
-                        generation,
-                        scope: Some(scope),
-                        suspend_time: suspend_time(),
-                        gap: true,
-                        ..Status::default()
-                    });
+                    let previous = *updates.borrow();
+                    updates.send_replace(previous.opening(scope, generation, mode, suspend_time()));
                     let opening = transport::connect(
                         locator,
                         scope,
-                        pair,
+                        mode,
                         generation,
                         callbacks.clone(),
                         updates.clone(),
@@ -320,7 +395,7 @@ async fn run(
                     match opened {
                         Ok(Ok(new)) if !resumed => link = Some(new),
                         _ => {
-                            if resumed {
+                            if resumed || updates.borrow().permission_required {
                                 pending.take();
                             }
                             offline(&mut link, &updates);
@@ -329,6 +404,7 @@ async fn run(
                         }
                     }
                     updates.send_modify(|s| {
+                        s.resolving_since = None;
                         s.map = true;
                         s.scope = Some(scope)
                     });
@@ -345,6 +421,7 @@ async fn run(
                         // Cleanup may race a forbidden listing. Recovery needs
                         // the denial until a new connection resets this scope.
                         permission_required: previous.permission_required,
+                        denial: previous.denial,
                         paired: previous.paired,
                         scope: previous.scope,
                         gap: previous.gap,
@@ -398,11 +475,14 @@ async fn run(
             match timeout(Duration::from_secs(45), inbox::sync(active, &events, event)).await {
                 Ok(Ok(gap)) => {
                     finish_scan(&updates, &active.lost, full, gap);
+                    if scheduled {
+                        updates.send_modify(|s| s.polled = !s.gap);
+                    }
                     Ok(())
                 }
                 failure => {
                     if let Ok(Err(e)) = failure {
-                        transport::classify_access(&updates, e);
+                        transport::classify_access(&updates, e, Denial::Listing);
                     }
                     offline(&mut link, &updates);
                     Err(Error)

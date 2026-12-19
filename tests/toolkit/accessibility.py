@@ -80,6 +80,19 @@ def run(root, binaries):
                                            or initial["editable"] != 2 or initial["named_buttons"] != 7
                                            or not initial["schedule_sensitive"]):
                         raise RuntimeError("Missing GTK direct controls on private AT-SPI bus")
+                    events = subprocess.run(
+                        ["/usr/bin/python3", "-I", "-B", "-c",
+                         "import runpy,sys;runpy.run_path(sys.argv[1])['listen'](int(sys.argv[2]))",
+                         __file__, str(child.pid)], env=env, check=True, timeout=18,
+                        stdout=subprocess.PIPE)
+                    observed = json.loads(events.stdout)
+                    print(name, "events", observed, flush=True)
+                    if name == "gtk4" and (
+                            observed["focus"][-3:] != ["draft", "search", "history"]
+                            or observed["announcements"] != ["queued", "incoming", "uncertain"]
+                            or not observed.get("uncertain") or not observed.get("incoming")
+                            or observed["errors"]):
+                        raise RuntimeError("Unexpected GTK AT-SPI events or history")
                     for step, key in (("draft", "F8"), ("search", "F9")):
                         # Keep the virtual keyboard attached during the state query.
                         with process(env, "wtype", "-s", "250", "-k", key, "-s", "5000") as keyboard:
@@ -100,6 +113,69 @@ def run(root, binaries):
                             raise RuntimeError("Unexpected GTK read-only controls")
                     if not mapped():
                         raise RuntimeError("Fixture exited during AT-SPI inspection")
+
+
+def listen(pid):
+    # Use a live listener to distinguish focus events from sampled state.
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(1000, 1000)
+    desktop = Atspi.get_desktop(0)
+    result = dict(focus=[], announcements=[], history_updates=0, summary_updates=0)
+    known = {"Message draft": "draft", "Search messages": "search",
+             "Message history": "history", "Direct": "direct", "Group": "group"}
+    errors = []
+
+    def event(change, *_):
+        try:
+            node = change.source
+            if node.get_process_id() != pid:
+                return
+            if change.type == "object:state-changed:focused" and change.detail1:
+                result["focus"].append(known.get(node.get_name(), "other"))
+            if change.type.startswith("object:announcement"):
+                allowed = {"Message queued": "queued", "New message": "incoming",
+                           "Submission uncertain": "uncertain", "Group is read only": "group"}
+                result["announcements"].append(allowed.get(change.any_data, "unexpected"))
+            if change.type.startswith("object:text-changed") and node.get_name() == "Message history":
+                result["history_updates"] += 1
+            if (change.type.startswith("object:property-change:accessible-name")
+                    and node.get_role() == Atspi.Role.LABEL and node.get_name().startswith("Unread ")):
+                result["summary_updates"] += 1
+        except GLib.Error:
+            errors.append(True)
+
+    listener = Atspi.EventListener.new(event)
+    for pattern in ("object:state-changed:focused", "object:announcement",
+                    "object:text-changed", "object:property-change:accessible-name"):
+        if not listener.register(pattern):
+            raise RuntimeError("Could not subscribe to AT-SPI")
+    loop = GLib.MainLoop()
+    GLib.timeout_add(5200, loop.quit)
+    keys = ["wtype", "-s", "400"]
+    for key in ("F8", "F9", "Tab", "F3", "F4", "F5", "F5"):
+        keys.extend(["-k", key, "-s", "550"])
+    with subprocess.Popen(keys) as keyboard:
+        loop.run()
+        if keyboard.wait(timeout=2) != 0:
+            raise RuntimeError("Virtual keyboard sequence failed")
+    result["errors"] = len(errors)
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if not app or app.get_process_id() != pid:
+            continue
+        todo = [app]
+        while todo:
+            item = todo.pop()
+            if item.get_role() == Atspi.Role.TEXT and item.get_name() == "Message history":
+                count = item.get_character_count()
+                tail = Atspi.Text.get_text(item, max(0, count - 128), count)
+                result["uncertain"] = "10000 Uncertain " in tail
+                result["incoming"] = "10001 Incoming " in tail
+            todo.extend(item.get_child_at_index(j) for j in range(item.get_child_count()))
+    print(json.dumps(result))
+    Atspi.exit()
 
 
 def probe(pid, action):

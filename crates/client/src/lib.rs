@@ -200,10 +200,18 @@ struct Frame {
 #[derive(Serialize, Deserialize)]
 struct Fault {
     code: i32,
+    #[serde(deserialize_with = "fault_message")]
     message: Error,
     // As for receipts, require a JSON object and reject additional fields.
     #[serde(flatten, skip_serializing)]
     extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+// Serde also accepts a single-key object for an enum unit variant.
+// A malformed fault must never turn an uncertain send into a definite denial.
+fn fault_message<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Error, D::Error> {
+    let name = String::deserialize(d)?;
+    Error::deserialize(serde::de::value::StringDeserializer::new(name))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -252,6 +260,7 @@ enum ReceiptKind {
     Immediate,
     Delayed,
     Lookup(i64),
+    Cancel(Option<uuid::Uuid>),
 }
 
 async fn read_receipt(
@@ -272,11 +281,17 @@ async fn read_receipt(
             && result.held.is_some() == revision.is_some()
             && (result.held != Some(true) || result.status == "queued")
             && valid_id(&result.message_id)
-            && match result.status.as_str() {
-                "queued" => !matches!(kind, ReceiptKind::Immediate),
-                "pending" => !matches!(kind, ReceiptKind::Delayed),
-                "submitting" | "accepted" | "unknown" | "cancelled" | "failed" => true,
-                _ => false,
+            && match kind {
+                ReceiptKind::Cancel(expected) => {
+                    result.status == "cancelled"
+                        && uuid::Uuid::parse_str(&result.message_id).ok() == expected
+                }
+                _ => match result.status.as_str() {
+                    "queued" => !matches!(kind, ReceiptKind::Immediate),
+                    "pending" => !matches!(kind, ReceiptKind::Delayed),
+                    "submitting" | "accepted" | "unknown" | "cancelled" | "failed" => true,
+                    _ => false,
+                },
             } =>
         {
             Ok(Response::Success {
@@ -287,6 +302,98 @@ async fn read_receipt(
         }
         Response::Failure { jsonrpc, id, error } => Ok(Response::Failure { jsonrpc, id, error }),
         _ => Err(Error::Invalid),
+    }
+}
+
+// Deserialize page and row objects before converting to Value, which
+// otherwise silently keeps only the last occurrence of each JSON key.
+#[derive(Serialize, Deserialize)]
+struct OutboxPage {
+    revision: i64,
+    sequence: i64,
+    truncated: bool,
+    rows: Vec<OutboxRow>,
+    #[serde(flatten, deserialize_with = "unique_fields")]
+    extra: serde_json::Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OutboxRow {
+    message_id: String,
+    status: String,
+    held: bool,
+    #[serde(flatten, deserialize_with = "unique_fields")]
+    content: serde_json::Map<String, Value>,
+}
+
+// Preserve optional display fields without allowing a later duplicate to
+// change the destination or contents shown during manual queue review.
+fn unique_fields<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Map<String, Value>, D::Error> {
+    struct Fields;
+    impl<'de> serde::de::Visitor<'de> for Fields {
+        type Value = serde_json::Map<String, Value>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unique fields")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if fields.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate field"));
+                }
+            }
+            Ok(fields)
+        }
+    }
+    d.deserialize_map(Fields)
+}
+
+async fn read_outbox(
+    stream: &mut (impl AsyncRead + Unpin),
+    revision: i64,
+    sequence: Option<i64>,
+) -> Result<Response, Error> {
+    match read::<Response<OutboxPage>>(stream).await? {
+        Response::Success {
+            jsonrpc,
+            id,
+            result,
+        } => {
+            if result.revision < 0 || result.sequence < 0 {
+                return Err(Error::Invalid);
+            }
+            if revision != result.revision || sequence.is_some_and(|seq| seq != result.sequence) {
+                return Err(Error::Expired);
+            }
+            if (result.truncated && result.rows.is_empty()) || result.rows.len() > 100 {
+                return Err(Error::Invalid);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for row in &result.rows {
+                let id = uuid::Uuid::parse_str(&row.message_id).map_err(|_| Error::Invalid)?;
+                if id.is_nil()
+                    || !seen.insert(id)
+                    || !matches!(
+                        row.status.as_str(),
+                        "pending" | "queued" | "submitting" | "unknown"
+                    )
+                    || (row.held && row.status != "queued")
+                {
+                    return Err(Error::Invalid);
+                }
+            }
+            Ok(Response::Success {
+                jsonrpc,
+                id,
+                result: serde_json::to_value(result).map_err(|_| Error::Invalid)?,
+            })
+        }
+        Response::Failure { jsonrpc, id, error } => Ok(Response::Failure { jsonrpc, id, error }),
     }
 }
 
@@ -430,6 +537,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self.next = id.checked_add(1).ok_or(Error::Expired)?;
         let receipt = match method {
             Method::Receipt { revision, .. } => Some(ReceiptKind::Lookup(revision)),
+            Method::Cancel { ref message_id } => {
+                Some(ReceiptKind::Cancel(uuid::Uuid::parse_str(message_id).ok()))
+            }
             Method::Send { .. } | Method::SendScoped { .. } => Some(ReceiptKind::Immediate),
             Method::Queue { .. } => Some(ReceiptKind::Delayed),
             _ => None,
@@ -459,6 +569,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             .await?;
             if let Some(kind) = receipt {
                 read_receipt(&mut stream, kind).await
+            } else if let Some((revision, sequence)) = outbox {
+                read_outbox(&mut stream, revision, sequence).await
             } else {
                 read(&mut stream).await
             }
@@ -488,28 +600,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 || revision.is_some_and(|r| event["revision"].as_i64() != Some(r))
             {
                 return Err(Error::Expired);
-            }
-        }
-        if let (Some((revision, sequence)), Ok(page)) = (outbox, &result) {
-            let at = Cursor::try_from(page)?;
-            if revision != at.revision || sequence.is_some_and(|seq| seq != at.sequence) {
-                return Err(Error::Expired);
-            }
-            let rows = page["rows"].as_array().ok_or(Error::Invalid)?;
-            let truncated = page["truncated"].as_bool().ok_or(Error::Invalid)?;
-            if (truncated && rows.is_empty())
-                || rows.len() > 100
-                || rows.iter().any(|row| {
-                    !row["message_id"].as_str().is_some_and(valid_id)
-                        || !matches!(
-                            row["status"].as_str(),
-                            Some("pending" | "queued" | "submitting" | "unknown")
-                        )
-                        || !row["held"].is_boolean()
-                        || (row["held"] == true && row["status"] != "queued")
-                })
-            {
-                return Err(Error::Invalid);
             }
         }
         self.stream = Some(stream);
@@ -677,6 +767,7 @@ mod tests {
         for frame in [
             json!({"jsonrpc":"2.0","id":1,"error":[-32007,"conflict"]}),
             json!({"jsonrpc":"2.0","id":1,"error":{"code":-32007,"message":"conflict","extra":false}}),
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32007,"message":{"conflict":null}}}),
             json!(["2.0",1,{"message_id":id,"status":"accepted"}]),
             json!(["2.0",1,{"code":-32007,"message":"conflict"}]),
         ] {
@@ -782,6 +873,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_must_confirm_the_requested_item() {
+        let id = uuid::Uuid::from_u128(1).to_string();
+        for (actual, status, ok) in [
+            (id.clone(), "cancelled", true),
+            (id.clone(), "queued", false),
+            (uuid::Uuid::from_u128(2).to_string(), "cancelled", false),
+        ] {
+            let (local, mut server) = tokio::io::duplex(512);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let response = json!({"message_id":actual,"status":status});
+            write_response(&mut server, 1, Ok(response.clone()))
+                .await
+                .unwrap();
+            let outcome = client
+                .call(Method::Cancel {
+                    message_id: id.clone(),
+                })
+                .await;
+            if ok {
+                assert!(outcome == Ok(response));
+            } else {
+                assert!(matches!(outcome, Err(Error::Invalid)));
+                assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn outbox_preserves_review_fields() {
+        let (local, mut server) = tokio::io::duplex(1024);
+        let mut client = Client {
+            stream: Some(local),
+            next: 1,
+        };
+        let row = json!({"message_id":uuid::Uuid::from_u128(1).to_string(),"status":"queued","held":true,
+            "read_only":false,"text":null,"address":null,"content_omitted":true});
+        let page = json!({"revision":1,"sequence":3,"rows":[row],"truncated":true});
+        write_response(&mut server, 1, Ok(page.clone()))
+            .await
+            .unwrap();
+        let request = Method::Outbox {
+            revision: 1,
+            offset: 1,
+            sequence: Some(3),
+        };
+        assert!(client.call(request).await == Ok(page));
+    }
+
+    #[tokio::test]
     async fn outbox_never_accepts_stale_or_unusable_pages() {
         for (page, error) in [
             (
@@ -814,6 +957,41 @@ mod tests {
                 sequence: Some(3),
             };
             assert_eq!(client.call(method).await, Err(error));
+            assert_eq!(client.call(Method::Status).await, Err(Error::Io));
+        }
+    }
+
+    #[tokio::test]
+    async fn outbox_rejects_duplicate_fields_and_repeated_items() {
+        let id = uuid::Uuid::from_u128(1);
+        let row = format!(r#"{{"message_id":"{id}","status":"queued","held":false}}"#);
+        for fields in [
+            r#""revision":2,"rows":[]"#.to_string(),
+            r#""rows":[{}],"rows":[]"#.to_string(),
+            format!(
+                r#""rows":[{{"message_id":"{id}","status":"unknown","status":"queued","held":false}}]"#
+            ),
+            format!(
+                r#""rows":[{{"message_id":"{id}","status":"queued","held":false,"address":null,"address":null}}]"#
+            ),
+            format!(r#""rows":[{row},{row}]"#),
+        ] {
+            let (local, mut server) = tokio::io::duplex(1024);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let frame = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{{fields},"revision":1,"sequence":3,"truncated":false}}}}"#
+            );
+            server.write_u32(frame.len() as u32).await.unwrap();
+            server.write_all(frame.as_bytes()).await.unwrap();
+            let method = Method::Outbox {
+                revision: 1,
+                offset: 0,
+                sequence: None,
+            };
+            assert!(matches!(client.call(method).await, Err(Error::Invalid)));
             assert_eq!(client.call(Method::Status).await, Err(Error::Io));
         }
     }

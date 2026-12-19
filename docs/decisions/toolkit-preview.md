@@ -46,7 +46,8 @@ from phone evidence.
 Prepare each manifest with `manifest=$(sh tests/toolkit/prepare.sh gtk4)`
 or substitute `iced`. Build with
 `cargo build --offline --release --manifest-path "$manifest"`
-with cached crates and native dependencies. Keep temporary lockfiles for
+with cached crates and native dependencies. The GTK4 fixture requires
+GTK 4.14 or newer for accessibility announcements. Keep temporary lockfiles for
 the comparison. Run each release binary locally in a test desktop session.
 
 Both harnesses expose seven actions and a scratch editor.
@@ -109,7 +110,7 @@ python3 -I -B tests/toolkit/accessibility.py "$gtk_binary" "$iced_binary"
 | --- | --- | --- |
 | Plain input and copy | Passed | Passed |
 | Hangul input | Fcitx activated and the composed syllable matched | Fcitx stayed inactive and the editor received raw keys |
-| [Private AT-SPI probe](toolkit-accessibility.md) | Named controls, focus and read-only group action passed | No matching application tree observed |
+| [Private AT-SPI probe](toolkit-accessibility.md) | Named controls, focus traversal, status announcements and read-only group action passed | No matching tree or events observed |
 
 The composition test exited 1. Keep this failure visible when evaluating
 Iced 0.13.1. The result is limited to this fixture and compositor. Test

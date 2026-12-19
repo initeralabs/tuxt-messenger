@@ -51,7 +51,8 @@ impl Model {
     pub fn editable(&self) -> bool {
         self.thread == Thread::Direct
     }
-    pub fn apply(&mut self, action: Action) {
+    // Expose only content-free announcements for actual state transitions.
+    pub fn apply(&mut self, action: Action) -> Option<&'static str> {
         self.steps += 1;
         match action {
             Action::Theme => {
@@ -60,18 +61,25 @@ impl Model {
             }
             Action::Middle => {}
             Action::Direct => self.thread = Thread::Direct,
-            Action::Group => self.thread = Thread::Group,
+            Action::Group => {
+                let entering = self.editable();
+                self.thread = Thread::Group;
+                return entering.then_some("Group is read only");
+            }
             Action::Schedule => {
-                self.client.schedule(self.thread);
+                return self
+                    .client
+                    .schedule(self.thread)
+                    .then_some("Message queued")
             }
             Action::Incoming => {
                 self.client.incoming();
                 self.unread += 1;
+                return Some("New message");
             }
-            Action::Reconnect => {
-                self.client.reconnect();
-            }
+            Action::Reconnect => return self.client.reconnect().then_some("Submission uncertain"),
         }
+        None
     }
     pub fn title(&self, middle: bool, draft: &str) -> String {
         let rows = self.client.rows(Thread::Direct);

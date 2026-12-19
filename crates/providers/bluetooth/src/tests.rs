@@ -662,6 +662,7 @@ async fn disconnect_preserves_scoped_access_denial_for_recovery() {
     let (updates, status) = watch::channel(Status {
         scope: Some(saved),
         permission_required: true,
+        denial: Some(Denial::Listing),
         gap: true,
         ..Default::default()
     });
@@ -672,6 +673,192 @@ async fn disconnect_preserves_scoped_access_denial_for_recovery() {
     let state = provider.status();
     assert!(state.permission_required && state.gap && !state.map);
     assert!(state.scope == Some(saved));
+    assert!(provider.recover(String::new(), saved).await.is_err());
+    assert_eq!(provider.status().generation(), state.generation());
+    assert_eq!(provider.status().denial_stage(), Some("listing"));
+    // An explicit attempt can clear it. An invalid locator keeps this offline.
+    assert!(provider.connect(String::new(), saved, false).await.is_err());
+    assert!(!provider.status().permission_required);
+    assert_eq!(provider.status().denial_stage(), None);
     drop(provider);
     actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_defers_unresolved_services_before_and_after_transport_open() {
+    use transport::{Readiness::*, recovery_transport};
+    for (before, after, opened, allowed) in [
+        (Ok(Resolving), Ok(Ready), false, false),
+        (Err(Error), Ok(Ready), false, false),
+        (Ok(Disconnected), Ok(Disconnected), true, false),
+        (Ok(Ready), Err(Error), true, false),
+        (Ok(Ready), Ok(Resolving), true, false),
+        (Ok(Disconnected), Ok(Ready), true, true),
+        (Ok(Ready), Ok(Ready), true, true),
+    ] {
+        let (status, _) = watch::channel(Status {
+            suspend_time: suspend_time(),
+            ..Default::default()
+        });
+        let mut samples = [before, after].into_iter();
+        let mut attempted = false;
+        let result = recovery_transport(
+            ConnectMode::Recovery,
+            &status,
+            || std::future::ready(samples.next().unwrap()),
+            async {
+                attempted = true;
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(attempted, opened);
+        assert_eq!(result.is_ok(), allowed);
+    }
+    for mode in [ConnectMode::Pair, ConnectMode::Explicit] {
+        assert!(
+            recovery_transport(
+                mode,
+                &watch::channel(Status::default()).0,
+                || std::future::ready(Err(Error)),
+                async { Ok(()) }
+            )
+            .await
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn only_explicit_access_refusals_set_a_scoped_denial() {
+    use tuxt_map::Error::{Navigation, Obex};
+    use tuxt_obex::Error::{Refused, Timeout};
+    let saved = scope();
+    for (error, stage, expected) in [
+        (Obex(Refused(0xc1)), Denial::Handshake, Some("handshake")),
+        (
+            Navigation(1, Refused(0xc3)),
+            Denial::Handshake,
+            Some("navigation"),
+        ),
+        (
+            Obex(Refused(0xc3)),
+            Denial::Notifications,
+            Some("notifications"),
+        ),
+        (Obex(Refused(0xc1)), Denial::Listing, Some("listing")),
+        (Obex(Refused(0xc0)), Denial::Listing, None),
+        (Obex(Refused(0xd3)), Denial::Handshake, None),
+        (Navigation(0, Refused(0xc4)), Denial::Handshake, None),
+        (Obex(Timeout), Denial::Handshake, None),
+    ] {
+        let (updates, state) = watch::channel(Status {
+            scope: Some(saved),
+            ..Default::default()
+        });
+        transport::classify_access(&updates, error, stage);
+        assert_eq!(state.borrow().denial_stage(), expected);
+        assert_eq!(state.borrow().denied_for(saved), expected.is_some());
+        assert!(!state.borrow().denied_for(scope()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresolved_cache_has_bounded_grace_and_still_requires_secure_map() {
+    use transport::{Readiness::*, recovery_transport};
+    let saved = scope();
+    let mode = ConnectMode::Recovery;
+    let sleep = suspend_time();
+    let (status, _) = watch::channel(Status::default().opening(saved, 1, mode, sleep));
+    for elapsed in [0, 29] {
+        tokio::time::advance(Duration::from_secs(elapsed)).await;
+        let result: Result<()> =
+            recovery_transport(mode, &status, || std::future::ready(Ok(Resolving)), async {
+                panic!("transport opened during discovery grace")
+            })
+            .await;
+        assert!(result.is_err());
+        let previous = *status.borrow();
+        status.send_replace(previous.opening(saved, previous.generation + 1, mode, sleep));
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let waiting = *status.borrow();
+    assert!(waiting.resolving_since.is_some());
+    assert!(!waiting.unresolved_probe);
+    for (scope, action, sleep) in [
+        (scope(), mode, Duration::ZERO),
+        (saved, ConnectMode::Explicit, Duration::ZERO),
+        (saved, mode, sleep + Duration::from_secs(2)),
+    ] {
+        assert!(
+            waiting
+                .opening(scope, 4, action, sleep)
+                .resolving_since
+                .is_none()
+        );
+    }
+    let unresolved = || std::future::ready(Ok(Resolving));
+    assert!(
+        recovery_transport(mode, &status, unresolved, async { Err::<(), _>(Error) })
+            .await
+            .is_err()
+    );
+    assert!(status.borrow().unresolved_probe);
+    assert!(
+        !status
+            .borrow()
+            .opening(saved, 4, mode, Duration::ZERO)
+            .unresolved_probe
+    );
+    for after in [Err(Error), Ok(Disconnected), Ok(Ready), Ok(Resolving)] {
+        status.send_replace(waiting);
+        let mut samples = [Ok(Resolving), after].into_iter();
+        let result = recovery_transport(
+            mode,
+            &status,
+            || std::future::ready(samples.next().unwrap()),
+            async { Ok(()) },
+        )
+        .await;
+        assert_eq!(result.is_ok(), matches!(after, Ok(Ready | Resolving)));
+        assert!(samples.next().is_none());
+        let state = *status.borrow();
+        assert_eq!(state.resolving_since.is_some(), after == Ok(Resolving));
+        assert!(state.gap && !state.map && !state.mns && !state.permission_required);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn adapter_recovery_keeps_one_secure_stream_until_discovery_settles() {
+    use transport::{Readiness::*, recovery_transport};
+    for (next, seconds, allowed) in [
+        (Ok(Ready), 1, true),
+        (Ok(Resolving), 30, true),
+        (Ok(Disconnected), 1, false),
+        (Err(Error), 1, false),
+    ] {
+        let (status, _) = watch::channel(Status::default().opening(
+            scope(),
+            1,
+            ConnectMode::Recovery,
+            suspend_time(),
+        ));
+        let start = tokio::time::Instant::now();
+        let mut samples = [Ok(Disconnected), Ok(Resolving)].into_iter();
+        let (stream, mut peer) = duplex(1);
+        let result = recovery_transport(
+            ConnectMode::Recovery,
+            &status,
+            || std::future::ready(samples.next().unwrap_or(next)),
+            async { Ok(stream) },
+        )
+        .await;
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
+        assert!(status.borrow().waiting_on_stream);
+        assert!(!status.borrow().map && status.borrow().gap);
+        drop(result);
+        use tokio::io::AsyncReadExt;
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    }
 }

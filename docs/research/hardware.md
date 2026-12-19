@@ -4,6 +4,26 @@
 
 **[M0 passed](m0.md) on one setup.** SMS and email-addressed iMessage passed reconnect. RCS passed an individual exchange with delayed retrieval. See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
 
+## M3 CLI preview compatibility summary
+
+These results apply to one existing Linux and stock iPhone pairing on
+development builds based on `53d24bb`. Recovery fixes landed between
+runs. The table describes observations across those builds. It does
+not certify a release, carrier, iOS version or adapter.
+
+| Capability | Observed result | Limits |
+| --- | --- | --- |
+| [Individual messaging](#m3-controlled-individual-submission) | One iMessage and one SMS, each observed once at the controlled destination | The phone chooses the service. RCS, fallback, replies and uncertain submissions lack M3 delivery evidence. |
+| [Inbox](#m3-encrypted-restart-and-repeat-scan) | MAP and MNS worked and repeated scans retained local identities | A clear sync gap covers the scanned window only. Do not assume complete history. |
+| [Recovery](#m3-physical-link-recovery) | Rescans succeeded after link loss, phone restart with unlock, Linux suspend, adapter power cycle and managed BlueZ restart | Some baselines needed manual reconnection. BlueZ sometimes reported unresolved services even during successful scans. See the failed attempts below. |
+| [Sharing](#m3-sharing-disabled-before-connection) | MAP refused a new connection with sharing off. A fresh session succeeded after restoration. | Mid-session revocation behaved differently. Automatic resumption after denial is unverified. |
+| [Selection](#m3-poll-crash-recovery-selection-and-key-loss) | Switching to a synthetic second route paused access and rejected stale reads | Two physical phones and queue isolation on real hardware remain untested. |
+
+[Offline tests](../development/m3-checkpoints.md#hardware-validation-in-progress)
+cover interruption during submission, held queues and detected groups.
+Keep detected groups read-only. The [remaining validation matrix](#m3-cli-preview--remaining-validation)
+lists the outstanding live checks.
+
 ## Setup
 
 Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. Arrange a known SMS conversation, an iMessage conversation and an RCS-capable conversation with service enabled. Confirm routes on the phones where possible. Record fallback separately. Avoid actual personal chats and use non-sensitive unique text markers.
@@ -14,10 +34,279 @@ Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. 
 4. Repeat while locked and after disconnecting and reconnecting. Send from the iPhone while connected and while disconnected. Record what was missed, duplicated or subsequently retrieved.
 5. Repeat with contact sharing off and on. Test BLE separately. Disable Linux IP networking for the default-path check while leaving the phone's normal connectivity available.
 
-## M3 CLI preview · validation pending
+## M3 diagnostic observations · one existing bond
 
-No M3 hardware results are available. Earlier runs do not establish M3
-compatibility. Use a private terminal and dedicated test accounts and
+The operator used the same stock iPhone as M2 with Show Notifications
+enabled. These were standalone probes on the M3 checkout at `53d24bb`
+with local Bash wrappers. Lock state was operator-reported. The probes
+did not run the M3 daemon, fetch message bodies or submit messages.
+
+| Steps | Observations |
+| --- | --- |
+| 1–5 | Desktop and Bluetooth prerequisites checked. The paired device was connected. Service resolution was initially incomplete and later observed ready. Secure MAP folder navigation succeeded. |
+| 6–10 | Inbox size request, bounded listing, overlap and two-session sample comparison passed. Temporary MNS registration, secure callback and unregistration succeeded. |
+| 11–12 | Following a lock and wait, folder navigation, temporary MNS callback and the four metadata checks passed. |
+| 13 | A manual disconnect and reconnect were observed against the same cached device. The bond persisted, services resolved and secure folder navigation and temporary MNS callback succeeded. |
+| 14–16 | Locked again after reconnect, three passive samples showed a stable connection. Inbox → Outbox → Inbox navigation, MNS round trip and all four metadata checks passed. Sessions closed and no local MNS advertisement remained. |
+
+Each identity check compared a bounded pair of entries across two sessions
+within that run. No sample was retained to compare across the physical
+disconnect. A callback confirms the connection handshake. It does not
+establish incoming event delivery, history completeness, durable identity,
+deduplication or automatic recovery. No carrier or wider compatibility
+claim follows.
+
+## M3 receive-only daemon
+
+One explicitly authorized [Step 19B](../development/m3-daemon-validation.md)
+run used the existing bond, a disposable SQLCipher database and private
+Secret Service. The checkout was based on `53d24bb` with local validation
+changes. An offline rehearsal verified the test unit's zero swap limit.
+The live wrapper also verified the limit and restrictions on IP sockets
+before accessing BlueZ.
+
+The restricted daemon established MAP and MNS. The scan gap cleared and
+the committed change sequence advanced. Two CLI clients agreed at the
+paused checks. The disposable outbox was empty before and after the run.
+Pause and temporary cleanup succeeded. The same cached device remained
+connected and the local MNS advertisement was absent after teardown.
+No send, queue operation or contact refresh was requested.
+
+This does not establish complete history, event delivery, durable identity
+across reconnects or normal daemon recovery. No private rows were inspected
+by the operator workflow. The disposable store was removed.
+
+## M3 encrypted restart and repeat scan
+
+Step 20 passed on the same existing bond in a new disposable environment
+based on `53d24bb` with local validation changes. Two explicit MAP and MNS
+sessions were separated by pause, clean shutdown and daemon restart.
+The first scan advanced the committed sequence. Before reconnecting,
+the encrypted store reopened paused with the same selection revision,
+local ID set and sequence. The second scan processed the same nonempty
+set of local IDs without advancing the sequence. Both scan gaps cleared.
+Two clients agreed at the paused checkpoints and the scoped outbox stayed
+empty. Temporary MNS and store cleanup passed. No messages were submitted
+or queued.
+
+This validates deduplication for the observations processed on this run.
+It does not establish complete history, independent notification delivery,
+a physical link interruption or automatic reconnect. The disposable
+Secret Service remained running across the daemon restart. No private
+comparison values were retained.
+
+## M3 poll, crash recovery, selection and key loss
+
+The following authorized runs used one existing bond on the M3 checkout
+based on `53d24bb` with local validation changes. Each run used fresh
+temporary encrypted storage and an isolated Secret Service. Sending,
+queue admission, pairing, contact refresh and integrations were disabled.
+The [operator workflow](../development/m3-daemon-validation.md#21--scheduled-poll-and-crash-recovery)
+describes the restrictions. No private identifiers or comparison values
+were retained.
+
+| Step | Live result | Limit |
+| --- | --- | --- |
+| 21 · Scheduled poll and daemon interruption | A timer-driven scan completed with a clear gap and unchanged local ID set and sequence. After an abrupt stop, the replacement daemon reopened unpaused, replaced its stale socket and recovered MAP and MNS without another CLI connect. Reprocessed IDs and sequence agreed. Final pause and cleanup passed. | The phone link stayed up. The isolated supervisor ran one production recovery tick with no dispatcher. No physical outage, sustained backoff or missed incoming event was induced. |
+| 22 · Selection | Switched directly from a live phone to an offline synthetic route. The latter was paused with empty history and outbox. The MNS advertisement disappeared. Stale outbox reads failed in both directions. Returning restored the original local IDs and sequence while paused. | One real phone and one synthetic locator. No queued actions or second radio were exercised. |
+| 23 · Loss of Secret Service | After live synchronization the disposable keyring exited. Status reported locked, device and outbox access were denied twice, and the local MNS advertisement disappeared before daemon shutdown. Cleanup passed. | Simulated keyring failure with a real Bluetooth session. No desktop lock or phone permission change was attempted. |
+
+## M3 physical link recovery
+
+[Step 24](../development/m3-daemon-validation.md#24--physical-link-recovery)
+passed once on the same stock iPhone and existing bond with local changes
+based on `53d24bb`. Initial receive-only sync produced a nonempty set of
+committed observations. BlueZ reported two consecutive disconnected samples
+and the running daemon exposed a synchronization gap. The operator restored
+the Bluetooth link using the existing pairing. The same daemon's recovery
+loop established a new MAP session and MNS callback without a second CLI
+connect. The gap cleared and the new session reprocessed the original set
+of local IDs without advancing the committed sequence.
+
+Two clients agreed at the paused checks. The disposable outbox was empty,
+the temporary MNS advertisement disappeared and cleanup completed. The
+dispatcher was disabled. No messages were submitted or queued. This tests
+automatic profile recovery after manual link restoration on one setup.
+It does not establish automatic physical reconnection, delivery of messages
+during the gap, or compatibility with other configurations.
+
+## M3 sharing revocation and recovery
+
+[Step 25](../development/m3-daemon-validation.md#25--sharing-revocation-and-recovery)
+ran on the existing bond with two isolated receive-only environments.
+After a successful baseline scan, the operator disabled Show Notifications.
+The active MNS callback closed. At the next Inbox check the daemon reported
+MAP offline and a synchronization gap. It did not report an explicit
+permission denial. The wrapper paused and closed the first session.
+Automatic reconnect was disabled. No new session was attempted while
+sharing was off.
+
+After the operator re-enabled sharing, a fresh connection established MAP
+and MNS, cleared the scan gap and advanced the new store's sequence. Both
+runs passed the two-client, empty outbox, pause and cleanup checks. No
+messages were submitted or queued. These results establish profile loss
+and recovery on this setup. They do not verify permission-specific pause,
+denial of a new connection while sharing is off or automatic resumption.
+
+## M3 iPhone restart
+
+The isolated receive-only daemon established MAP and MNS, synchronized
+the Inbox and confirmed an empty outbox before the phone restarted.
+The monitor observed link loss and a synchronization gap, then exited
+early without identifying the failed guard. After unlock both sides
+reported a connection without manual intervention. Repeated passive
+BlueZ checks showed the bond intact and services unresolved. No test
+daemon, disposable directory or local MNS advertisement remained.
+Automatic profile recovery and stable resynchronization remain unverified.
+The later synthetic checks of monitor stop reasons cannot identify the
+cause of the hardware result.
+
+After an operator-assisted disconnect and reconnect, passive checks
+confirmed the saved bond and resolved services. A fresh isolated daemon
+established MAP and MNS, advanced the synchronization sequence and
+reported no gap. Two clients agreed, the outbox was empty and pause
+and temporary cleanup passed. No messages were sent. This separate
+run cannot verify continuity across the restart.
+
+A second authorized restart with stop diagnostics reached the receive-only
+baseline, confirmed physical loss and a synchronization gap, then stopped
+with `monitor_stop=permission_required` before automatic recovery was
+confirmed. That monitor stopped on any value other than false, including
+a missing field. It recorded neither the underlying value nor the
+operation stage. The result cannot establish an explicit access refusal,
+a block or the timing relative to first unlock. After unlock, repeated passive samples showed
+the bond intact, connected and unblocked with services unresolved.
+The daemon was stopped, disposable storage was absent and no local MNS
+advertisement remained. No manual reconnect, further MAP attempt or
+message send was performed during this repeat.
+
+A third authorized restart used the updated
+[recovery guards](../development/m3-checkpoints.md#recovery) and stricter
+diagnostics. Before the test, an assisted disconnect and reconnect restored
+service resolution. The isolated receive-only baseline passed. The monitor
+confirmed loss and a sync gap. After restart and unlock, passive checks
+showed a connected, unblocked bond with unresolved services. The monitor
+never observed a connected link with resolved services during the 420-second
+recovery window. It timed out without reporting a permission stop.
+Automatic MAP and MNS recovery and stable resynchronization were unverified.
+The daemon stopped, disposable storage was absent and no local MNS
+advertisement remained. No manual reconnect occurred after the restart
+and no messages were sent. This run cannot establish why resolution stalled
+or whether the new guards prevented a refusal.
+
+The third run predates the bounded discovery grace period and separate
+reporting of BlueZ discovery and profile readiness. That build deferred
+direct MAP discovery while connected with unresolved services. Its
+monitor also required resolved services before accepting a rescan.
+A fourth authorized restart passed with the bounded discovery grace
+period. An assisted reconnect restored service resolution before the
+baseline. After the restart, the operator unlocked the phone and the
+link returned without manual reconnection. The monitor observed physical
+loss, a sync gap and a direct MAP lookup. MAP and MNS recovered on a new
+session while BlueZ still reported unresolved services. The gap cleared,
+the reprocessed local ID set matched and the sequence remained stable
+relative to the initial sync. Two clients agreed and the scoped outbox
+was empty. Pause and cleanup passed. Passive checks confirmed the daemon
+was stopped, disposable storage was absent and no local MNS advertisement
+remained. The connected bond still showed unresolved services.
+
+No messages were sent. This establishes receive-only restart recovery on
+one phone under these conditions. It does not establish the cause of the
+BlueZ state, complete Inbox coverage or recovery before first unlock.
+
+## M3 Linux suspend and resume
+
+One authorized [receive-only suspend check](../development/m3-daemon-validation.md#27--linux-suspend-and-resume)
+passed on the existing pairing. An assisted reconnect restored service
+resolution before the baseline. The operator suspended Linux and woke it
+normally. The monitor confirmed at least five seconds of suspend from
+the difference between BOOTTIME and MONOTONIC, then observed a sync gap.
+The cached link was connected with unresolved services. Tuxt attempted a
+direct MAP lookup and restored MAP and MNS on a newer session without
+manual reconnection after wake. The gap cleared while BlueZ still reported
+unresolved services. Reprocessed local identities matched the baseline
+and the change sequence remained stable across the rescan.
+
+Two clients agreed, the scoped outbox was empty and pause and cleanup
+passed. Passive checks confirmed the daemon was stopped, temporary storage
+was absent and no local MNS advertisement remained. No messages were sent.
+This run did not establish whether the radio disconnected during suspend
+or exercise hibernation, adapter removal or a submission in flight.
+
+## M3 adapter power cycle
+
+One authorized [adapter test](../development/m3-daemon-validation.md#28--adapter-power-cycle)
+established a receive-only baseline without a preparatory reconnect.
+Services were initially unresolved. After the grace period the isolated
+daemon established MAP and MNS and synchronized the Inbox. The wrapper
+scheduled independent power restoration and observed adapter power loss,
+phone disconnection, a sync gap and restored power.
+
+The monitor observed a connected link with unresolved services. Later
+passive samples showed the phone disconnected. The 420-second recovery
+window expired without confirmed profile recovery or a stable rescan.
+No permission stop or post-restoration direct lookup marker was observed.
+That cannot exclude short attempts between samples or identify the cause
+of the timeout. The adapter remained powered, the bond was intact and
+the phone was disconnected at teardown. No test daemon, disposable
+directory or local MNS advertisement remained. No messages were sent.
+
+A subsequent authorized adapter cycle passed with an updated provider.
+The initial scan completed before the adapter powered off. Power loss,
+a sync gap and independent power restoration were observed. The provider
+kept a new secure stream open during service discovery. A subsequent
+direct MAP lookup was observed. A newer MAP session, MNS and a stable
+rescan were confirmed while BlueZ still reported unresolved services.
+The gap cleared, the local ID set and sequence matched the baseline,
+both clients agreed and the outbox was empty. The adapter remained on
+and the phone connected after cleanup. No test daemon, disposable storage
+or MNS advertisement remained. No messages were sent. The run cannot
+isolate the cause of the earlier timeout or establish that the first
+secure stream itself carried the successful rescan.
+
+## M3 BlueZ restart
+
+One [BlueZ restart](../development/m3-daemon-validation.md#29--bluez-restart)
+passed on the same pairing. With a healthy receive-only session running,
+the noninteractive service request was denied and the operator restarted
+the service privately. The system bus owner changed, a sync gap was
+observed and the cached bond returned connected with resolved services.
+The same daemon restored MAP and MNS on a newer generation without
+a second CLI connect. The gap cleared and reprocessed local IDs and
+the change sequence matched the baseline. The two clients agreed and
+the scoped outbox was empty. Pause, MNS teardown, daemon exit and
+temporary cleanup passed. No messages were sent. This exercises a
+managed service restart on one host, not an arbitrary BlueZ crash.
+
+## M3 sharing disabled before connection
+
+In [Step 30](../development/m3-daemon-validation.md#30--one-connection-with-sharing-disabled)
+the phone explicitly refused the MAP handshake with Show Notifications
+off. The single-attempt daemon did not retry. Its change sequence stayed
+unchanged. After pause and teardown the operator restored sharing. A
+fresh receive-only session in a new disposable store established MAP
+and MNS, advanced the sequence and cleared the gap. Both runs ended
+paused with matching client observations, empty outboxes and successful
+cleanup. No messages were sent. This tests a new connection after
+restoration. Automatic resumption after denial remains unverified.
+
+## M3 controlled individual submission
+
+In [Step 31](../development/m3-daemon-validation.md#31--controlled-individual-submission)
+the operator authorized one immediate attempt and ran the private helper.
+The operator reported an accepted receipt, successful temporary cleanup
+and exactly one copy observed at the controlled destination via iMessage.
+This is a single delivery observation. It does not exercise lost
+acknowledgements, queues, replies or a change of phone.
+
+In Step 32 the operator separately authorized an SMS-targeted submission
+and reported an accepted receipt, successful temporary cleanup and
+exactly one copy via SMS at the controlled destination.
+
+## M3 CLI preview · remaining validation
+
+Start with the [isolated daemon workflow](../development/m3-daemon-validation.md).
+Use a private terminal and dedicated test accounts and
 phones only after the maintainer authorizes a live session. Confirm the
 selected test phone locally before connecting. Start with empty queues
 on both devices. Check for held intents and outstanding unknown outcomes
@@ -27,9 +316,9 @@ clients. Never start a daemon on an existing unpaused personal store. Do not reu
 
 | Scenario | Offline evidence | Live evidence needed |
 | --- | --- | --- |
-| Two saved phones | Synthetic SQLCipher scopes, stale watches and held queues | Verify profile teardown, private history and no cross-phone dispatch |
-| Link recovery | Injected failures, scoped denial and suspend clock tests | Suspend, adapter loss, BlueZ restart, phone restart and sharing revocation |
-| SMS, iMessage and RCS | Counted synthetic submissions and interrupted claims | Confirm each actual route and fallback independently at recipient |
+| Two saved phones | Synthetic SQLCipher scopes, stale watches and held queues | Repeat with two physical phones and independently confirm isolation and teardown |
+| Link recovery | Injected failures, scoped denial and suspend clock tests | Physical loss and sharing toggle observed. Automatic recovery passed after phone restart and Linux suspend with unresolved BlueZ services. An adapter cycle timed out, then a revised build recovered on a repeat. Managed BlueZ restart passed. Explicit MAP refusal and fresh connection after sharing restoration passed |
+| SMS, iMessage and RCS | Counted synthetic submissions and interrupted claims | One copy each confirmed via iMessage and SMS. RCS and fallback remain unverified on M3 |
 | Groups and previews | Read-only SDK checks and isolated notification payloads | Observe group evidence and lock behavior with consent |
 | Arch login | Disposable package root and isolated desktop | Verify login startup, pause, upgrade, opt-out and retained history |
 

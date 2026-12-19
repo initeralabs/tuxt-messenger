@@ -108,6 +108,9 @@ impl Service {
             return Err(Error::Forbidden);
         }
         match method {
+            Method::SaveDevice { .. } if self.observed.is_some() && registry.routes.len() >= 2 => {
+                Err(Error::Conflict)
+            }
             Method::SaveDevice { locator } => {
                 if !tuxt_bluetooth::valid_locator(&locator) {
                     return Err(Error::Invalid);
@@ -146,6 +149,9 @@ impl Service {
                         return Err(Error::Forbidden);
                     }
                     store.select_route(scope, revision).await.map_err(storage)?;
+                    if let Some(ids) = &self.observed {
+                        ids.lock().await.clear();
+                    }
                 }
                 let current = store.registry().await.map_err(storage)?;
                 Ok(json!({"device_id":id.to_string(),"revision":current.revision}))

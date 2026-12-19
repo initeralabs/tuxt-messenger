@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -29,6 +29,8 @@ pub struct Policy {
     cli: PathBuf,
     integration: Option<integration::Grant>,
     grants: AtomicU8,
+    validation_connect_used: Option<AtomicBool>,
+    recovery_only: bool,
 }
 
 impl Policy {
@@ -36,7 +38,55 @@ impl Policy {
         Self {
             cli,
             integration: None,
+            validation_connect_used: None,
+            recovery_only: false,
             grants: AtomicU8::new(STATUS | READ | SEND | ADMIN | WATCH),
+        }
+    }
+
+    pub fn validation(cli: PathBuf) -> Self {
+        Self {
+            cli,
+            integration: None,
+            grants: AtomicU8::new(STATUS | READ | ADMIN),
+            validation_connect_used: Some(AtomicBool::new(false)),
+            recovery_only: false,
+        }
+    }
+
+    pub fn recovery_validation(cli: PathBuf) -> Self {
+        Self {
+            recovery_only: true,
+            ..Self::validation(cli)
+        }
+    }
+
+    // Consume the sole connection attempt even if the handshake fails.
+    fn admit_method(&self, method: &Method) -> bool {
+        let Some(used) = &self.validation_connect_used else {
+            return true;
+        };
+        if self.recovery_only {
+            return matches!(
+                method,
+                Method::Hello { .. }
+                    | Method::Status
+                    | Method::Devices
+                    | Method::Outbox { .. }
+                    | Method::Disconnect
+            );
+        }
+        match method {
+            Method::Hello { .. }
+            | Method::Setup
+            | Method::Status
+            | Method::Devices
+            | Method::SaveDevice { .. }
+            | Method::SelectDevice { .. }
+            | Method::Outbox { .. }
+            | Method::Disconnect => true,
+            Method::Connect => !used.swap(true, Ordering::AcqRel),
+            _ => false,
         }
     }
 
@@ -135,7 +185,7 @@ async fn connection(
             }
         };
         let right = required(&request.method);
-        let admitted = policy.permits(&stream, right);
+        let admitted = policy.permits(&stream, right) && policy.admit_method(&request.method);
         let submission = matches!(
             request.method,
             Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
@@ -207,4 +257,52 @@ pub async fn serve(
     drop(shutdown);
     while handlers.join_next().await.is_some() {}
     result
+}
+
+#[test]
+fn validation_restricts_methods_and_never_retries() {
+    let policy = Policy::validation(PathBuf::new());
+    assert!(!policy.can_send());
+    for method in [
+        Method::Pair {
+            locator: String::new(),
+        },
+        Method::Unlock,
+        Method::Contacts { refresh: true },
+        Method::Messages { address: None },
+        Method::Queue {
+            recipient: String::new(),
+            text: String::new(),
+            request_id: String::new(),
+            revision: 1,
+            consent: true,
+        },
+        Method::Send {
+            recipient: String::new(),
+            text: String::new(),
+            request_id: String::new(),
+        },
+        Method::SendScoped {
+            recipient: String::new(),
+            text: String::new(),
+            request_id: String::new(),
+            revision: 1,
+        },
+    ] {
+        assert!(!policy.admit_method(&method));
+    }
+    assert!(policy.admit_method(&Method::Connect));
+    assert!(policy.admit_method(&Method::Disconnect));
+    assert!(!policy.admit_method(&Method::Connect));
+    let recovery = Policy::recovery_validation(PathBuf::new());
+    assert!(!recovery.can_send());
+    assert!(!recovery.admit_method(&Method::Connect));
+    assert!(recovery.admit_method(&Method::Disconnect));
+    assert!(!recovery.admit_method(&Method::SaveDevice {
+        locator: String::new()
+    }));
+    let normal = Policy::local(PathBuf::new());
+    assert!(normal.can_send());
+    assert!(normal.admit_method(&Method::Connect));
+    assert!(normal.admit_method(&Method::Connect));
 }

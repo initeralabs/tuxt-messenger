@@ -54,6 +54,8 @@ pub struct Service {
     stopping: AtomicBool,
     // Pairing, route installation, disconnection and dispatch must not interleave.
     session: Mutex<()>,
+    // Receive-only validation compares committed local IDs, never phone handles.
+    observed: Option<Mutex<std::collections::BTreeSet<Uuid>>>,
 }
 
 impl Service {
@@ -66,7 +68,13 @@ impl Service {
             locked: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             session: Mutex::new(()),
+            observed: None,
         }
+    }
+
+    pub fn validation(mut self) -> Self {
+        self.observed = Some(Mutex::default());
+        self
     }
 
     pub async fn open(&self, mode: Mode, interactive: bool) -> Result<(), Error> {
@@ -218,15 +226,18 @@ impl Service {
                 continue;
             }
             let scope = observation.scope;
-            match store.apply_new(observation).await {
-                Ok((id, true))
+            match (store.apply_new(observation).await, &self.observed) {
+                (Ok((id, _)), Some(ids)) => {
+                    ids.lock().await.insert(id.0);
+                }
+                (Ok((id, true)), None)
                     if live
                         && self.phone.status().current(generation, scope)
                         && !self.locked.load(Ordering::Acquire) =>
                 {
                     notifications::incoming(store, id).await;
                 }
-                Err(_) => {
+                (Err(_), _) => {
                     let _ = self.phone.disconnect().await;
                 }
                 _ => (),
@@ -285,10 +296,41 @@ impl Service {
                     Some(scope) => store.paused(scope).await.map_err(storage)?,
                     None => false,
                 };
-                let value = json!({"locked":false,"paused":paused,"permission_required":status.permission_required,"paired":status.paired,
+                let mut value = json!({"locked":false,"paused":paused,"permission_required":status.permission_required,"paired":status.paired,
                 "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":status.gap,
                 "configured":registry.selected.is_some(),
                 "sequence":store.high_water().await.map_err(storage)?});
+                if let (Some(observed), Some(scope)) = (&self.observed, registry.selected) {
+                    value["generation"] = json!(status.generation());
+                    value["polled"] = json!(status.polled);
+                    value["denial_stage"] = json!(status.denial_stage());
+                    value["unresolved_probe"] = json!(status.unresolved_probe);
+                    value["waiting_on_stream"] = json!(status.waiting_on_stream);
+                    use sha2::{Digest, Sha256};
+                    let snapshot = store
+                        .snapshot(scope, String::new(), 256)
+                        .await
+                        .map_err(storage)?;
+                    let ids: std::collections::BTreeSet<_> =
+                        snapshot.rows.iter().map(|row| row.id.0).collect();
+                    if ids.len() != snapshot.rows.len()
+                        || snapshot.rows.len() == 256
+                        || snapshot.rows.iter().any(|row| row.outbound.is_some())
+                    {
+                        return Err(Error::Unavailable);
+                    }
+                    let mut digest = Sha256::new();
+                    for id in &ids {
+                        digest.update(id.as_bytes());
+                    }
+                    let seen = observed.lock().await;
+                    value["validation"] = json!({
+                        "identity": format!("{:x}",digest.finalize()),
+                        "empty": ids.is_empty(),
+                        "observed": !seen.is_empty(),
+                        "matched": !ids.is_empty() && ids == *seen,
+                    });
+                }
                 Ok(session.response(value, revision))
             }
             Method::Devices => {
@@ -448,6 +490,12 @@ impl Service {
 
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {
         let _guard = self.session.lock().await;
+        // The second validation route is synthetic and must always stay offline.
+        if self.observed.is_some()
+            && (locator.is_some() || store.registry().await.map_err(storage)?.routes.len() != 1)
+        {
+            return Err(Error::Forbidden);
+        }
         let saved = store.connection_route().await.map_err(storage)?;
         let pair = saved.is_none();
         let route = match (saved, locator) {
@@ -463,7 +511,7 @@ impl Service {
         };
         self.check(tag).await?;
         if let Err(e) = self.phone.connect(&route, pair).await {
-            if !pair && self.phone.status().permission_required {
+            if !pair && self.phone.status().denied_for(route.scope) {
                 store.set_paused(route.scope, true).await.map_err(storage)?;
             }
             return Err(e);
