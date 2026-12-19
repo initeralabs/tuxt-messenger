@@ -1,0 +1,13 @@
+[package]
+name = "tuxt-pbap"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+tuxt-obex = { path = "../obex" }
+tokio = { version = "1", features = ["io-util", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
