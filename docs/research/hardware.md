@@ -9,8 +9,119 @@
 The following observations cover development builds on one existing
 bond. The final review added daemon-side approval checks for the exact
 queued item and suppressed conflicting contact names. Those changes were
-verified with synthetic fixtures only. No physical test was repeated
-after final review.
+verified with synthetic fixtures only. The following recovery checks
+used the reviewed M4 development build and a disposable encrypted store.
+
+## M4 automatic reconnect
+
+On 2026-12-19 the operator disconnected just the existing bond from
+the phone and confirmed the link returned without manual intervention.
+The [daemon runner](../../tools/m3-daemon-check.bash) observed a sync
+gap. BlueZ still reported unresolved services. After the secure stream
+grace period, Tuxt attempted direct MAP discovery, restored MAP and MNS
+automatically and cleared the gap. The rescan preserved the local inbox
+identities, sequence and device revision. Two clients agreed. The daemon
+finished paused with an empty outbox and removed the temporary history.
+No new arrival during the gap was tested.
+
+## M4 phone reboot
+
+On 2026-12-19 the operator restarted the phone after the initial scan.
+The monitor confirmed a sync gap and physical disconnection. The operator
+unlocked the phone without manually reconnecting. The link returned,
+Tuxt observed the secure stream grace period and attempted direct MAP
+discovery. BlueZ still reported unresolved services at rescan. A new
+session restored MAP and MNS automatically and cleared the gap with
+unchanged inbox identities, sequence and device revision. Both clients
+agreed. The daemon finished paused with an empty outbox and temporary
+storage was removed. This result covers one existing bond.
+
+## M4 adapter power cycle
+
+On 2026-12-19 the runner established both profiles and a matched scan
+before cycling the sole adapter. It scheduled independent power restoration,
+confirmed power loss and a sync gap, then confirmed power returned.
+The operator reported no manual reconnection. After the secure stream
+grace period Tuxt attempted direct MAP discovery. Both profiles recovered
+in a new session while BlueZ still reported unresolved services. The rescan
+cleared the gap with stable inbox identities, sequence and selection.
+Two clients agreed, teardown finished paused with an empty outbox and
+temporary storage was removed. A separate passive check confirmed power,
+the connected bond and removal of the local MNS advertisement. The
+cache-only readiness check still reported unresolved services.
+
+## M4 BlueZ restart
+
+On 2026-12-19 the operator restarted the system Bluetooth service once
+after the disposable daemon established its baseline. The monitor verified
+a new BlueZ bus owner and observed a sync gap. The link returned and the
+service cache changed from unresolved to resolved. A new session restored
+MAP and MNS automatically and cleared the gap. The rescan preserved inbox
+identities, sequence and selection revision. Both clients agreed. The
+daemon stopped paused with an empty outbox and removed temporary storage.
+An independent cache check confirmed the powered adapter, connected bond,
+resolved services and absence of the local MNS advertisement.
+
+## M4 daemon restarts
+
+The restart checks require resolved services. After the automatic reconnect
+check above, the operator manually cycled the existing connection to meet
+this separate precondition. On 2026-12-19 the initial scan and scheduled
+poll agreed. The runner killed only its disposable daemon, leaving the
+encrypted store and stale socket in place. The replacement reopened
+unpaused and automatically recovered MAP and MNS with no sync gap.
+The inbox identities, sequence and selection revision stayed unchanged.
+Two clients agreed, the outbox was empty and paused cleanup passed.
+This exercised daemon recovery with the private keyring available.
+Installed service supervision and an open GUI were outside the check.
+
+In a separate clean restart, the daemon paused after its first scan
+and stopped gracefully. The encrypted store reopened paused with the
+same selection and inbox. An explicit second connection restored both
+profiles and cleared the gap without changing the inbox identities or
+sequence. Both clients agreed and teardown verified a paused daemon,
+empty outbox and removal of the temporary store.
+
+## M4 device selection and keyring loss
+
+On 2026-12-19 two further receive-only sessions passed on the same
+bond. In the first, switching to a synthetic offline device exposed an
+empty history. Both switches advanced the selection revision and denied
+stale outbox reads. Switching back restored the original inbox identities
+while paused. Only one physical phone connected.
+
+In the second, the runner verified an empty outbox before stopping its
+private Secret Service. The daemon masked selection and sequence data,
+denied device and outbox reads and removed the MNS registration while
+still running. No unlock or reconnect followed. Both sessions removed
+their temporary stores. The desktop keyring stayed untouched.
+
+## M4 message sharing
+
+On 2026-12-19 the active session completed a scheduled poll without a
+sync gap. The operator could not confirm whether Show Notifications
+was off at that instant. This first run was inconclusive.
+After the operator confirmed the switch was on, a fresh
+explicit receive-only connection restored MAP and MNS and synced without
+a gap. Both disposable sessions ended paused with empty outboxes and
+removed their temporary stores.
+
+In a separate run the operator confirmed Show Notifications was off
+before a single connection attempt. Tuxt classified a permission denial
+during the handshake. The sequence did not advance. After the operator
+restored sharing, a new explicit connection in a fresh store synced
+successfully with both profiles and no gap. Both sessions finished paused
+with empty outboxes and verified cleanup. This did not test automatic
+resumption or persistence of the denial across a restart.
+
+During a subsequent timed check the operator confirmed Show Notifications
+was off before the monitor finished and kept it off until teardown.
+The monitor observed MNS callback loss, then MAP transport closure
+with a sync gap. The active session did not report an explicit denial.
+Transport closure alone cannot identify the cause. After the operator
+restored sharing, a fresh explicit connection established both profiles
+and synced without a gap. Both sessions ended paused with an empty
+outbox and removed their temporary stores.
 
 ## M4 private desktop with synthetic data
 

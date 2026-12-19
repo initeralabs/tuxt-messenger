@@ -28,6 +28,23 @@ private input and output off chat and command lines.
   international formatting cleanup and opt-in email, one authorized
   refresh passed display and search on both threads. All phone sessions
   ended paused and were cleaned up. No repeat is authorized.
+- Automatic link and profile recovery, scheduled polling, crash recovery
+  and a clean paused restart passed on the existing bond. See the
+  [daemon evidence](../research/hardware.md#m4-daemon-restarts).
+  The runner used disposable daemons with dispatch disabled.
+- [Phone reboot](../research/hardware.md#m4-phone-reboot), adapter power
+  cycling and an operator-assisted BlueZ restart passed with automatic
+  profile recovery. The final passive check showed resolved services.
+  Host suspend was deferred by the operator. Obtain fresh authorization
+  before following step 27 of the [daemon guide](m3-daemon-validation.md).
+- [Selection and key loss](../research/hardware.md#m4-device-selection-and-keyring-loss)
+  passed with one real phone, a synthetic offline selection and a separate
+  disposable keyring test. Two physical phones remain untested on M4.
+- [Message sharing](../research/hardware.md#m4-message-sharing) was restored.
+  A fresh attempt with sharing off reported a handshake denial and a
+  fresh scan after restoration passed. A timed follow-up during an active
+  session observed callback loss, transport closure and a gap without an
+  explicit denial. Sharing is back on and the fresh recovery scan passed.
 - The local branch passed 246 workspace tests, the isolated GTK test,
   formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
 - First pairing remains deferred pending an unpaired test phone. Preserve
