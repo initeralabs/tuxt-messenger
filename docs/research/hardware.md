@@ -34,6 +34,7 @@ Mark each cell **pass**, **fail**, **partial** or **unknown** with an evidence r
 | MNS events and observed status semantics | [Partial · NewMessage](m0.md) | [Partial · NewMessage, SendingSuccess](m0.md) | [Partial · SendingSuccess](m0.md) |
 | Reconnect and recovery of offline interval | — | [Pass · two recent messages while locked](m0.md) | — |
 | Text sent directly on iPhone appears on Linux | — | [Fail · connected and after reconnect](m0.md) | — |
+| Incoming handle stability and simulated duplicate replay | — | [Pass · iPad, reconnect and iPhone restart](m0.md) | — |
 | Read flag changes both ways | — | — | — |
 | Image description versus actual media | — | — | — |
 
