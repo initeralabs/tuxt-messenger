@@ -1,6 +1,6 @@
 # Tuxt Messenger
 
-**Texting for Linux.** Tuxt is an open-source project to send and receive individual texts through a paired iPhone. The phone handles SMS, RCS and iMessage routing. The [M2 daemon and CLI](docs/development/daemon.md) implement encrypted local history and passed a [controlled iMessage exchange and link recovery](docs/research/hardware.md) on one setup. M2 is under review.
+**Texting for Linux.** Tuxt is an open-source project to send and receive individual texts through a paired iPhone. The phone handles SMS, RCS and iMessage routing. The [M2 daemon and CLI](docs/development/daemon.md) implement encrypted local history and passed a [controlled iMessage exchange and link recovery](docs/research/hardware.md) on one setup. M2 is complete. The [M3 handoff](docs/development/m3.md) covers daily use and the Arch CLI preview.
 
 **[M1 validation](docs/research/hardware.md#m1-validation--2026-12-18) passed on one iMessage setup.** The [M1 hardware runner](tools/m1-check/README.md) exercises the new protocol crates. The [M0 probe](tools/probe/README.md) remains available for comparison. In M0, individual SMS and email-addressed iMessage worked before and after reconnect. RCS delivery and a delayed reply were verified separately. See the [M0 evidence summary](docs/research/m0.md) for limits.
 
@@ -20,7 +20,8 @@ The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-
 | [Product specification](docs/product/specification.md) | Installation, pairing, daily use and limitations |
 | [Visual design](docs/product/design.md) | Classic layout, keyboard access, Omarchy themes and toolkit evaluation |
 | [Roadmap](docs/roadmap.md) | Implementation order, dependencies and release criteria |
-| [M2 handoff](docs/development/m2.md) | Start the single-phone daemon and CLI milestone |
+| [M3 handoff](docs/development/m3.md) | Start with encrypted storage for multiple saved phones |
+| [M2 handoff](docs/development/m2.md) | Review the single-phone daemon and CLI milestone |
 | [System architecture](docs/architecture/system.md) | Processes, Bluetooth, providers and recovery |
 | [Messaging and local API](docs/architecture/messaging.md) | Data ownership, message lifecycle and JSON-RPC examples |
 | [Privacy and security](docs/architecture/privacy.md) | Trust boundaries, encryption and access policies |
