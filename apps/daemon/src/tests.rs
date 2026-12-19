@@ -47,6 +47,7 @@ struct Fake {
     pause: AtomicBool,
     lock_before_write: AtomicBool,
     deny_map_on_fetch: AtomicBool,
+    deny_put: AtomicBool,
     deny_return_to_inbox: AtomicBool,
     before_guard: Option<Arc<Notify>>,
     written: Notify,
@@ -126,12 +127,15 @@ impl Phone for Fake {
         if self.pause.load(Ordering::Acquire) {
             self.resume.notified().await;
         }
-        if self.deny_return_to_inbox.swap(false, Ordering::AcqRel) {
+        let denied_put = self.deny_put.swap(false, Ordering::AcqRel);
+        if denied_put || self.deny_return_to_inbox.swap(false, Ordering::AcqRel) {
             let mut status = self.status.lock().unwrap();
             status.map = false;
             status.permission_required = true;
         }
-        if self.uncertain.load(Ordering::Acquire) {
+        if denied_put {
+            Outcome::Failed
+        } else if self.uncertain.load(Ordering::Acquire) {
             Outcome::Unknown
         } else {
             Outcome::Accepted

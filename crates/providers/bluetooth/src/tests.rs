@@ -135,6 +135,53 @@ async fn submission_ack_survives_failed_navigation_and_lost_ack_is_unknown() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn put_access_denial_drops_the_link_but_other_rejections_allow_navigation() {
+    for code in [0xc1, 0xc3, 0xc4] {
+        let denied = matches!(code, 0xc1 | 0xc3);
+        let (io, peer) = duplex(128);
+        let server = async move {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            handshake(&mut peer).await;
+            for _ in 0..2 {
+                expect(&mut peer, 0x85, &[]).await;
+            }
+            assert_eq!(peer.read().await.unwrap().code, 0x82);
+            peer.write(code, &[]).await.unwrap();
+            if denied {
+                assert!(peer.read().await.is_err());
+            } else {
+                for _ in 0..2 {
+                    expect(&mut peer, 0x85, &[]).await;
+                }
+            }
+        };
+        let desktop = async move {
+            let mut link = link(io).await;
+            let (updates, status) = watch::channel(Status {
+                scope: Some(link.scope),
+                map: true,
+                ..Status::default()
+            });
+            let recipient = format!("{}@example.invalid", Uuid::now_v7());
+            let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            assert_eq!(
+                link.submit(attempt, Box::pin(async { true }), &updates)
+                    .await,
+                Outcome::Failed
+            );
+            assert_eq!(link.client.is_none(), denied);
+            assert_eq!(status.borrow().denied_for(link.scope), denied);
+            assert_eq!(
+                status.borrow().denial_stage(),
+                denied.then_some("submission")
+            );
+            assert!(!status.borrow().denied_for(scope()));
+        };
+        tokio::join!(desktop, server);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn submission_navigation_denials_stop_recovery_without_changing_delivery_evidence() {
     for step in 0..4 {
         for refusal in [Some(0xc1), Some(0xc3), Some(0xc4), None] {

@@ -543,27 +543,40 @@ async fn unpaused_restart_reports_a_gap_before_recovery() {
 
 #[tokio::test]
 async fn submission_denial_pauses_the_next_queue_item_before_restart() {
-    let base = dir();
-    let fake = Arc::new(Fake::default());
-    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
-    setup(&mut client).await;
-    let first = token();
-    let second = token();
-    client.call(queued(&first, 1, true)).await.unwrap();
-    client.call(queued(&second, 1, true)).await.unwrap();
-    fake.deny_return_to_inbox.store(true, Ordering::Release);
-    server.service.dispatch_queued(server.policy.clone()).await;
-    // Stop without giving the recovery worker a chance to persist the denial.
-    server.stop().await;
+    for (deny_put, outcome) in [(true, "failed"), (false, "accepted")] {
+        let base = dir();
+        let fake = Arc::new(Fake::default());
+        let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+        setup(&mut client).await;
+        let first = token();
+        let second = token();
+        client.call(queued(&first, 1, true)).await.unwrap();
+        client.call(queued(&second, 1, true)).await.unwrap();
+        fake.deny_put.store(deny_put, Ordering::Release);
+        fake.deny_return_to_inbox
+            .store(!deny_put, Ordering::Release);
+        server.service.dispatch_queued(server.policy.clone()).await;
+        assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+        // Stop without giving the recovery worker a chance to persist the denial.
+        server.stop().await;
 
-    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
-    server.service.open(Mode::Existing, false).await.unwrap();
-    assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
-    assert!(!server.service.recovery_tick().await);
-    server.service.dispatch_queued(server.policy.clone()).await;
-    assert!(client.call(queued(&first, 1, true)).await.unwrap()["status"] == "accepted");
-    assert!(client.call(queued(&second, 1, true)).await.unwrap()["status"] == "queued");
-    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
-    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
-    server.stop().await;
+        let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+        server.service.open(Mode::Existing, false).await.unwrap();
+        assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+        assert!(!server.service.recovery_tick().await);
+        server.service.dispatch_queued(server.policy.clone()).await;
+        for (request_id, expected) in [(first, outcome), (second, "queued")] {
+            let receipt = client
+                .call(Method::Receipt {
+                    request_id,
+                    revision: 1,
+                })
+                .await
+                .unwrap();
+            assert!(receipt["status"] == expected);
+        }
+        assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
+        assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+        server.stop().await;
+    }
 }

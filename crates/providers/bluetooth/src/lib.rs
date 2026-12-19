@@ -74,6 +74,7 @@ enum Denial {
     Blocked,
     Handshake,
     Navigation,
+    Submission,
     Notifications,
     Listing,
 }
@@ -94,6 +95,7 @@ impl Status {
             Denial::Blocked => "blocked",
             Denial::Handshake => "handshake",
             Denial::Navigation => "navigation",
+            Denial::Submission => "submission",
             Denial::Notifications => "notifications",
             Denial::Listing => "listing",
         })
@@ -316,6 +318,12 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Link<S> {
         let outcome = match attempt.submit(&mut outbox).await {
             Ok(Submission::Accepted(_)) => Outcome::Accepted,
             Ok(Submission::Unknown) => return Outcome::Unknown,
+            Ok(Submission::Rejected(0xc1 | 0xc3)) => {
+                // Leave the link closed. The daemon commits this scoped pause
+                // with the failed receipt before claiming another queued item.
+                updates.send_modify(|s| s.deny(Denial::Submission));
+                return Outcome::Failed;
+            }
             Ok(Submission::Rejected(_)) | Err(_) => Outcome::Failed,
         };
         // A failed return to Inbox must not erase an acknowledgement.

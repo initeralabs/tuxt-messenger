@@ -106,7 +106,9 @@ A blocked device or explicit
 unauthorized or forbidden MAP connection or listing response stops retries
 until user action. Notification registration and folder navigation also
 honor these denials. This includes entering Outbox and returning to
-Inbox during submission. Refusal before writing prevents the submission.
+Inbox during submission. An unauthorized or forbidden PUT closes the link
+and commits the failed receipt and route pause together. Other queued items
+remain queued until explicit resume. Refusal before writing prevents the submission.
 Refusal after a write cannot change its outcome or authorize a retry.
 Both the daemon after key validation and the provider
 when dequeuing recovery recheck the selected scope for a late denial.
