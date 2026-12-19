@@ -3,7 +3,7 @@
 pkgbase=tuxt-messenger
 pkgname=(tuxt-daemon tuxt-cli)
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 arch=(x86_64)
 # GCC LTO objects in bundled SQLCipher cannot be linked by rust-lld.
 # Release binaries have no DWARF. The preview ships no manual pages.
@@ -17,7 +17,7 @@ build() {
     # Match each binary's attribution graph without unifying shared features.
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxtd
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-cli
-    CARGO_TARGET_DIR="$srcdir/target" python3 -I -B tests/attribution.py --output "$srcdir/notices"
+    CARGO_TARGET_DIR="$srcdir/target" python3 -I -B tests/attribution.py --strict --output "$srcdir/notices"
 }
 
 package_tuxt-daemon() {

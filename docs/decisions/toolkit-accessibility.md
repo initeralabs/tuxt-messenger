@@ -1,6 +1,6 @@
 # AT-SPI observations for the toolkit previews
 
-The [toolkit comparison](toolkit-preview.md) remains open. This offline
+The [toolkit comparison](toolkit-preview.md#decision-015) informed the GTK4 choice. This offline
 probe examined the synthetic release binaries built with gtk4 0.11.5 and
 Iced 0.13.1. It inspected accessibility objects, listened for events and
 invoked a group action. Orca, Speech Dispatcher and eSpeak were unavailable
@@ -79,6 +79,6 @@ sequence, expected history states and exact status announcements. Compare
 the reported Iced observations manually. A successful exit alone does not certify
 accessibility.
 
-Before choosing a toolkit, check reading order, spoken labels, status
+Before the M4 desktop preview, check reading order, spoken labels, status
 announcements, keyboard traversal, focus restoration and IME composition
 with a screen reader using synthetic data.

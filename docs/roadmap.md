@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-**M0 complete. M1 exit checks passed on one iMessage setup.** The [M2 implementation](development/daemon.md) is complete. A controlled iMessage exchange, offline restart and physical link recovery passed on one setup. M3 is in [hardware validation](development/m3-checkpoints.md#hardware-validation-in-progress). The [hardware matrix](research/hardware.md) remains open for additional configurations and capability checks.
+**M3 is complete as a [limited-compatibility CLI preview](development/m3-preview.md).** M4 targets a GTK4 desktop client. The [hardware matrix](research/hardware.md) tracks validation beyond the single pairing tested so far.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |
@@ -43,11 +43,11 @@ Carry forward the incomplete inbox and missing phone-composed sends. Continue te
 - Add shared drafts, cancellable send-on-reconnect, conservative group detection, notification privacy and configurable integration permissions.
 - Package `tuxt-daemon` and `tuxt-cli` for Arch. Verify user service enablement, opt-out, upgrades and clean removal of binaries without deleting history.
 
-**Exit when** switching phones cannot release another phone's queue, a crash after submission never triggers an automatic resend, detected groups cannot receive replies through any API, and reconnection gaps are visible. Run the hardware matrix and publish results with the CLI preview.
+**Completed at preview scope.** Synthetic checks cover queue isolation, crash recovery without automatic resend, read-only detected groups and visible gaps. The [preview record](development/m3-preview.md) separates those checks from hardware observations and lists deferred validation. Publication requires separate approval.
 
 ## M4 · Ship the Classic GUI preview
 
-Prototype GTK4 and Iced against the same simulated client during M3. Record the [comparison](product/design.md) before choosing the toolkit. Build integrated onboarding, conversations, search, compose, settings and notification activation. Package `tuxt-gui`.
+Use [GTK4 with Rust bindings](decisions/toolkit-preview.md) and the shared client SDK. Build integrated onboarding, conversations, search, compose, settings and notification activation. Package `tuxt-gui` separately from the daemon and CLI.
 
 **Exit when** a new user can pair and text without a terminal, returning users can open cached history offline, and the daemon keeps receiving after GUI exit. Test the two-minute onboarding target, keyboard-only use, narrow tiles and live light/dark Omarchy changes without losing drafts, selection or scroll position.
 

@@ -1,6 +1,7 @@
 # GTK4 and Iced evaluation
 
-Decision 012 remains open. Full desktop evaluation remains pending.
+Decision 015 selects GTK4 with Rust bindings for M4. It complements
+the Classic layout in decision 012. Desktop validation remains pending.
 The [shared SDK](../../tests/toolkit/sdk.rs) tests only synthetic transitions.
 It never accepts draft contents or connects to a daemon. Run from the root.
 
@@ -8,6 +9,28 @@ It never accepts draft contents or connects to a daemon. Run from the root.
 out=$(mktemp -d)
 rustc --edition 2021 --test tests/toolkit/sdk.rs -o "$out/test" && "$out/test"
 ```
+
+## Decision 015
+
+**Accepted for M4.** Build the Classic frontend in Rust with GTK4.
+Use the shared SDK for daemon operations. Keep GTK dependencies in
+`tuxt-gui` so installing the CLI or running the daemon does not require
+a graphical session. This choice needs no database or IPC migration.
+
+The deciding evidence was text input and assistive technology support. On
+the same isolated compositor, GTK4 exposed named controls, keyboard
+focus and status announcements, and accepted composed Hangul. Iced
+0.13.1 accepted plain text but exposed no matching AT-SPI tree and
+received raw keys in the composition test. A smaller set of mapped
+system libraries is an advantage for Iced. It does not resolve either
+accessibility gap. The measurements below describe these prototypes only.
+
+Before the M4 desktop preview, verify the focus behavior below with a screen
+reader on a real desktop. Confirm keyboard-only recovery after leaving
+a group, inspect clipping and emoji at narrow widths, and check Enter
+during composition. Measure cold launch and installation cost on a clean desktop.
+The fixture uses GTK 4.14 announcements. Supporting older GTK versions
+would need a separate accessibility design.
 
 ## Repeat for both Rust prototypes
 
@@ -60,8 +83,8 @@ adaptive panes and integration with desktop theme settings remain pending.
 
 ## Scripted interaction
 
-Set `TUXT_FIXTURE_SCRIPT=1` for the headless command below with `wtype`
-and `wl-copy` installed. The script passed on both release builds in disposable
+Set `TUXT_FIXTURE_SCRIPT=1` for the headless command below with `wtype`,
+`wl-copy` and `wl-paste` installed. The script passed on both builds in disposable
 Sway at 125% scale. It resized the output to 400 logical pixels wide and
 sent function keys to the focused prototype. Each prototype uses three
 short rows of buttons at all widths. The script checked window width and
@@ -78,6 +101,24 @@ aggregate state in each title after every action.
 | F6 | Light preference restored |
 | F9, type incoming index | Search returned one match |
 | Append a digit, Ctrl+A, Backspace | Zero matches, then all 10,002 rows |
+
+The resize and focus probe clears the disposable clipboard before each
+Ctrl+A, Ctrl+C attempt and compares its contents privately. Both fixtures
+copied the full draft before entering Group. Neither copied it immediately
+on return to Direct or after reconnect. Both copied it after explicitly
+focusing the editor with F8. These observations describe keyboard behavior,
+not the identity of the focused widget. The script requires successful
+copies before Group and after F8 and reports automatic restoration
+separately. Do not interpret a successful exit as automatic restoration.
+Avoid blindly focusing a composer after switching conversations.
+
+With 10,002 direct rows and one matching search result, both fixtures
+preserved draft equality, unread count and match count through a resize
+from at most 400 logical pixels to at least 800 and back. Both copied
+the search query without another F9 after resize. An earlier immediate
+keypress after resizing missed the expected match count in Iced. Allow
+the compositor to settle before checking the clipboard. The probe
+does not establish responsiveness during the transition.
 
 The window title includes a boolean for exact editor content equality.
 The script verified that the direct draft survived every step, including
@@ -115,7 +156,7 @@ python3 -I -B tests/toolkit/accessibility.py "$gtk_binary" "$iced_binary"
 The composition test exited 1. Keep this failure visible when evaluating
 Iced 0.13.1. The result is limited to this fixture and compositor. Test
 Enter during composition with a real input method and spoken output
-before selecting a toolkit. GTK4 has stronger input and accessibility
+before claiming desktop accessibility. GTK4 has stronger input and accessibility
 evidence here. Neither prototype establishes real desktop compatibility.
 
 ## Palette replacement
@@ -157,7 +198,7 @@ GTK4 used fewer Rust build dependencies and more system libraries on
 this software rendering path. Iced shifted more dependencies into the
 Cargo build. Dynamic loading and shared desktop packages mean these
 counts cannot establish a package manifest or incremental install size.
-Measure both on a clean baseline before choosing.
+Validate package size and runtime requirements on a clean Arch baseline.
 
 ## Earlier baseline
 
@@ -176,6 +217,4 @@ software rendering.
 
 GTK ran first. Neither observation measures interactive readiness or cold
 startup across fresh boots. The difference in widget strategies prevents
-attributing the observed differences to the toolkits alone. No toolkit
-decision follows. Physical display, accessibility, input and comparative
-workflow checks remain open.
+attributing the observed differences to the toolkits alone. These timings did not determine decision 015.

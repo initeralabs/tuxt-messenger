@@ -254,23 +254,34 @@ impl Store {
     /// The provider lost capability before the dispatch claim. Never overwrite
     /// a cancellation or an attempt that already crossed the claim boundary.
     pub async fn fail_pending(&self, id: MessageId) -> Result<Receipt> {
-        self.transition(id, SendStatus::Failed, "pending", "failed")
+        self.transition(id, SendStatus::Failed, "pending", "failed", false)
             .await
     }
 
     pub async fn cancel(&self, id: MessageId) -> Result<Receipt> {
-        self.transition(id, SendStatus::Cancelled, "pending", "cancelled")
+        self.transition(id, SendStatus::Cancelled, "pending", "cancelled", false)
             .await
     }
 
     pub async fn finish(&self, id: MessageId, status: SendStatus) -> Result<Receipt> {
+        self.finish_with_pause(id, status, false).await
+    }
+
+    /// A scoped permission refusal must survive restart along with the outcome.
+    pub async fn finish_with_pause(
+        &self,
+        id: MessageId,
+        status: SendStatus,
+        pause: bool,
+    ) -> Result<Receipt> {
         let target = match status {
             SendStatus::Accepted => "accepted",
             SendStatus::Failed => "failed",
             SendStatus::Unknown => "unknown",
             _ => return Err(Error::Invalid),
         };
-        self.transition(id, status, "submitting", target).await
+        self.transition(id, status, "submitting", target, pause)
+            .await
     }
 
     async fn transition(
@@ -279,6 +290,7 @@ impl Store {
         status: SendStatus,
         from: &'static str,
         to: &'static str,
+        pause: bool,
     ) -> Result<Receipt> {
         self.mutate_outbox(move |tx| {
             if tx.execute(
@@ -291,6 +303,15 @@ impl Store {
             )? != 1
             {
                 return Err(Error::Conflict);
+            }
+            // The transition matched the selected scope inside this transaction.
+            if pause
+                && tx.execute(
+                    "UPDATE route SET paused=1 WHERE scope=(SELECT scope FROM selection)",
+                    [],
+                )? != 1
+            {
+                return Err(Error::WrongRoute);
             }
             Ok((Receipt { id, status }, Some(id)))
         })

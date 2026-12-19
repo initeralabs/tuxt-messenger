@@ -2,7 +2,7 @@
 
 [Product specification](specification.md) · [Desktop integration](../architecture/system.md)
 
-**Classic** is the starting point. Use familiar left and right message bubbles, restrained Linux desktop controls, system typography and a configurable accent. The mark is a minimal penguin inside a speech bubble. Keep it legible at launcher and notification sizes. The final artwork and toolkit remain open.
+**Classic** is the starting point. Use familiar left and right message bubbles, restrained Linux desktop controls, system typography and a configurable accent. The mark is a minimal penguin inside a speech bubble. Keep it legible at launcher and notification sizes. GTK4 is selected for M4. The final artwork remains open.
 
 ## Layout
 
@@ -50,4 +50,11 @@ Target 4.5:1 contrast for normal text. Avoid hardcoding a specific theme or usin
 
 ## Toolkit decision
 
-Compare GTK4 with Rust bindings and Iced using one fake SDK and the same conversation fixture. Include a long thread, emoji, an incoming message while scrolled up, a read-only group, a queued text and an uncertain send. Compare keyboard and screen reader operation, IME input, Wayland clipboard, fractional scaling, theme reload, narrow layouts, cold startup, idle memory and Arch packaging dependencies on the same machine. Record results and trade-offs in a new decision record before M4. Neither toolkit is selected yet.
+Use **GTK4 with Rust bindings** for the M4 Classic desktop application.
+[Decision 015](../decisions/toolkit-preview.md#decision-015) records the
+comparison with Iced. Preserve the shared SDK boundary. On return from
+a read-only group, restore focus to the prior direct editor only when
+the same device and conversation are still selected. Restore the draft
+without dispatching it. Verify Enter during IME composition, spoken
+status changes, keyboard traversal, scaling, theme changes and narrow
+layouts on a real desktop before claiming accessibility support.

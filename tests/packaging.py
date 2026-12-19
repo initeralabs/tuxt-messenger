@@ -16,7 +16,7 @@ def stage(root):
     target = root / "target/release"
     target.mkdir(parents=True)
     subprocess.run(["python3", "-I", "-B", repo / "tests/attribution.py",
-                    "--output", root / "notices"], cwd=repo, check=True, timeout=90)
+                    "--strict", "--output", root / "notices"], cwd=repo, check=True, timeout=90)
     for binary in ("tuxt", "tuxtd"):
         (target / binary).symlink_to(repo / "target/debug" / binary)
     for name in ("tuxt-daemon", "tuxt-cli"):

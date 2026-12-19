@@ -3,6 +3,7 @@
 //! Single phone, one MAP actor, independently acknowledged notifications.
 #![forbid(unsafe_code)]
 mod inbox;
+mod sdp;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -283,13 +284,28 @@ impl<S> Drop for Link<S> {
 }
 
 impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Link<S> {
-    async fn submit(&mut self, mut attempt: Attempt, guard: DispatchGuard) -> Outcome {
+    async fn navigate(
+        client: Client<S>,
+        mailbox: Mailbox,
+        updates: &watch::Sender<Status>,
+    ) -> Option<Client<S>> {
+        timeout(Duration::from_secs(30), client.select(mailbox))
+            .await
+            .ok()?
+            .map_err(|error| transport::classify_access(updates, error, Denial::Navigation))
+            .ok()
+    }
+
+    async fn submit(
+        &mut self,
+        mut attempt: Attempt,
+        guard: DispatchGuard,
+        updates: &watch::Sender<Status>,
+    ) -> Outcome {
         let Some(client) = self.client.take() else {
             return Outcome::Failed;
         };
-        let Ok(Ok(mut outbox)) =
-            timeout(Duration::from_secs(30), client.select(Mailbox::Outbox)).await
-        else {
+        let Some(mut outbox) = Self::navigate(client, Mailbox::Outbox, updates).await else {
             return Outcome::Failed;
         };
         // A queued command may have waited through a scan and navigation.
@@ -303,10 +319,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Link<S> {
             Ok(Submission::Rejected(_)) | Err(_) => Outcome::Failed,
         };
         // A failed return to Inbox must not erase an acknowledgement.
-        self.client = timeout(Duration::from_secs(30), outbox.select(Mailbox::Inbox))
-            .await
-            .ok()
-            .and_then(std::result::Result::ok);
+        self.client = Self::navigate(outbox, Mailbox::Inbox, updates).await;
         outcome
     }
 }
@@ -433,7 +446,7 @@ async fn run(
                 Some(Command::Submit(scope, gen_id, attempt, tx, guard)) => {
                     let result = match link.as_mut() {
                         Some(active) if scope == active.scope && gen_id == active.generation => {
-                            active.submit(attempt, guard).await
+                            active.submit(attempt, guard, &updates).await
                         }
                         _ => Outcome::Failed,
                     };

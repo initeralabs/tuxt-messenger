@@ -61,7 +61,7 @@ python3 -I -B tests/attribution.py --output target/notices --strict
 
 The second command writes `tuxt.txt`, `tuxtd.txt` and `inventory.json`
 before exiting with status 1 for outstanding review items. The preview
-build omits `--strict`. The inventory records declared licenses, versions,
+build also enforces `--strict`. The inventory records declared licenses, versions,
 source identifiers, file hashes and review items. The generator uses
 locked offline Cargo metadata and normal dependency edges for each
 x86_64 Linux binary, including procedural macros. It copies cached license,
@@ -86,22 +86,12 @@ Changes to those inputs require fresh review.
   statement, and preserves the identical file named `LICENSE-MIT`.
   Both files must match the reviewed hash.
 
-**Publication remains blocked on the upstream copyright notice for
-`bluesdp` 0.1.1.** The [original manifest](https://github.com/gnufood/bluesdp/blob/559a34ca7276d059605978ff60d2ba8c09fed227/Cargo.toml)
-declares MIT. Cargo marked the checkout dirty, so we compared Git blob
-IDs for the original manifest and all 14 Rust files with the
-[recorded tree](https://github.com/gnufood/bluesdp/tree/559a34ca7276d059605978ff60d2ba8c09fed227).
-All matched. Neither the published crate nor the upstream tree included
-a copyright notice or license file. The public repository had no
-alternate branch, tag or issue supplying one at review time.
-
-The daemon preview includes [supplemental MIT terms](../../packaging/arch/attribution/bluesdp-MIT.txt)
-using the permission and warranty text from the cached serde LICENSE-MIT,
-consistent with the [MIT license](https://opensource.org/license/mit).
-The generator pins the archive, original manifest, source tree and
-supplement. A new upstream notice requires review. Keep strict mode
-failing until the maintainer can verify the missing attribution.
-Do not infer a copyright holder from an account or commit author.
+The production provider uses [Tuxt SDP](bluetooth.md#service-discovery).
+The M0 and M1 research tools still use `bluesdp` and are excluded from
+both packages. Neither the workspace lockfile nor the research tools
+should be used to infer the production attribution graph. The upstream
+copyright notice for that research dependency remains unresolved.
+CI checks the daemon dependency tree and tests both inventories.
 
 The packaging test also checks the installed SQLCipher notice byte for
 byte against the locked native source.
@@ -124,6 +114,11 @@ GNOME Keyring and the D-Bus command-line tools.
 python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli"
 python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli" --previous "$old_daemon" "$old_cli"
 ```
+
+Run the lifecycle test from the matching source checkout with the locked
+Linux dependency cache available offline. The test compares the installed
+current unit, helper, documentation, licenses and regenerated notices
+with the reviewed source and checks removal of those files.
 
 Each pair must contain exactly one daemon and one CLI with identical full
 versions according to package metadata. Arch `vercmp` must rank the previous
@@ -150,5 +145,38 @@ the databases again before deleting the disposable root. Ownership warnings
 and an absent default target are expected in the empty root.
 
 A release bump built from the same checkout exercises package replacement
-and encrypted history retention. Testing schema migration requires a pair
-that writes an older schema. Real login startup needs separate verification.
+and encrypted history retention. Real login startup needs separate verification.
+
+## Cross-schema rehearsal
+
+M2 predates the split packages. To build a local test fixture, export
+`f4be9e638ee40aa143d154f43d18c0062b20de1b` with `git archive` into
+a new private directory. Overlay only `packaging/`, `tests/attribution.py`
+and `docs/development/arch.md` from `d51a5d4` using a second archive.
+That revision uses non-strict notice generation. The current strict
+recipe would reject the historical bluesdp dependency.
+Set `pkgrel=1` in that temporary PKGBUILD and run offline makepkg there.
+Keep its build directory separate from the current pair. Use these
+test archives exclusively in the disposable root. Never distribute them.
+
+```sh
+python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli" --previous-m2 "$m2_daemon" "$m2_cli"
+```
+
+The historical binaries create a fresh encrypted schema 2 store without
+a phone. The test stops the daemon, upgrades both packages and checks
+that installation left the closed database byte-identical. The new daemon
+must open it using the same private Secret Service without another setup.
+Schema 4 must allow a synthetic selection and draft, retain both across
+restart and keep the outbox empty and the route paused. No pairing,
+phone access or host login is involved. M2 requires a live connection
+before binding a route, so populated migrations are covered separately
+in the [storage tests](storage.md).
+
+For a same-schema upgrade across different builds, use an unmodified
+`d51a5d4` export for the previous pair at `0.1.0-2`. Run the
+`--previous` procedure above with the new `0.1.0-3` pair. This checks
+draft and queued receipt retention across the switch to independent
+SDP discovery and strict notice generation. The previous artifacts
+remain local test fixtures. Only the current pair must pass the new
+strict notice policy.

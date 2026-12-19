@@ -1,9 +1,9 @@
 # M3 implementation checkpoints
 
-The [first slice](m3.md) was reviewed and published at `9638393` on
-`codex/m3`. The remaining checkpoints describe local development
-and synthetic validation. Publication, live tests and real sends require
-separate authorization.
+**Closed at [limited-compatibility preview scope](m3-preview.md).**
+The initial storage slice reached `codex/m3` at `9638393`. The historical
+reviews below describe different builds. See the [local exit review](#local-exit-review-after-d51a5d4)
+for the final changes. Publication and live testing require separate approval.
 
 ## Review gates
 
@@ -25,7 +25,7 @@ separate authorization.
    serial storage tests and `python3 -I -B tests/packaging.py`. Keep
    simulated observations separate from [hardware evidence](../research/hardware.md).
    A hardware matrix and the [GTK4 and Iced comparison](../product/design.md#toolkit-decision)
-   require separate evidence before declaring the milestone complete.
+   have separate evidence and documented limits in the preview record.
 
 ## Operator contract
 
@@ -58,11 +58,14 @@ A lost response or interrupted claim never authorizes an automatic retry.
 
 ## Recovery
 
-Upgraded routes and newly selected phones start paused. `tuxt connect`
+Migration to schema 4 pauses existing routes. Newly selected phones start paused. `tuxt connect`
 or `tuxt resume` reuses a previously paired phone and clears pause after
 success. `tuxt disconnect` or `tuxt pause` persists pause before teardown.
 A first successful pairing enables recovery. Check `paused`, `gap` and
 `permission_required` independently of MAP and MNS availability.
+Before the first recovery tick, an unpaused selected phone with no
+matching MAP session reports a gap. An unrelated session cannot clear it.
+A provider gap stays visible even when the selected session has MAP.
 
 Every three seconds the worker checks the selected unpaused route.
 Recovery reuses the bond without initiating pairing. The Linux provider
@@ -102,7 +105,10 @@ Explicit connect and pairing retain their existing transport policy.
 A blocked device or explicit
 unauthorized or forbidden MAP connection or listing response stops retries
 until user action. Notification registration and folder navigation also
-honor these denials. Both the daemon after key validation and the provider
+honor these denials. This includes entering Outbox and returning to
+Inbox during submission. Refusal before writing prevents the submission.
+Refusal after a write cannot change its outcome or authorize a retry.
+Both the daemon after key validation and the provider
 when dequeuing recovery recheck the selected scope for a late denial.
 A failed connection cannot transfer a previous phone’s denial to the
 selected phone. Disconnect cleanup preserves the scoped denial until
@@ -196,40 +202,100 @@ Repeat the checks against the exact revision proposed for publication.
   queued receipt, selection and pause. The closed databases remained
   byte-identical after reinstall and removal. No system
   packages or user services were changed.
-  Both archives include reproducible third-party notice bundles. The
-  [Arch guide](arch.md) lists one outstanding daemon attribution check.
-  The strict distribution check fails pending the bluesdp notice.
-- Checkpoint 6 remains open. Complete interactive evaluation of the
-  [toolkit fixtures](../decisions/toolkit-preview.md) after the scripted
-  keyboard, clipboard, palette, scaling and accessibility checks. The
-  private Hangul composition test passed for GTK4 and failed for Iced.
-  No Iced AT-SPI application was observed. Spoken output and real desktop
-  compatibility remain open. Finish the hardware matrix only
-  under fresh authorization. In particular
-  do not perform sends, replies, retries or queue creation with real data
-  under the current authorization. Confirm the private procedure with the
-  maintainer before hardware work. Keep live observations out of logs.
-  Older M2 operator scripts assume one phone and no reconnect queue.
-  Do not use them on active M3 data without a separate review.
+  Both archives include reproducible third-party notice bundles. That
+  build still required a bluesdp copyright notice. See the later
+  [production dependency review](arch.md#distribution-review).
+- Checkpoint 6 closed at limited scope after the local review below.
+  Real desktop and additional hardware checks carry forward. Older M2
+  helpers assume one phone and no reconnect queue. Keep them away from
+  active M3 stores.
 - Schema migration and rollback tests used only temporary encrypted
   synthetic stores. The package upgrade tested retention within schema 4.
-  Rehearse update and removal on an isolated Arch login before publication.
-  No hosted CI has run for these changes. Publication and a milestone
-  change still require maintainer review.
+  Validate a real Arch login before distribution.
 
-## Hardware validation in progress
+## Hardware validation history
 
 The development tree based on `53d24bb` passed 211 locked workspace
 tests, a serial rerun of 32 storage tests, formatting, strict Clippy,
 dependency license policy, daemon and CLI build, synthetic M2 and M3
 operator tests, packaging checks, SDK fixture tests and isolated desktop
 smoke. The paused sender and physical recovery rehearsals used synthetic
-phones and passed cleanup. The separate strict notice check still
-reports a missing copyright notice for bluesdp 0.1.1. The [upstream
-review](arch.md) verified the manifest and all Rust sources and added
-supplemental MIT terms to the daemon preview.
+phones and passed cleanup. On `d51a5d4` both hosted workflows passed
+([Rust](https://github.com/initeralabs/tuxt-messenger/actions/runs/50516535193)
+and [Dependency licenses](https://github.com/initeralabs/tuxt-messenger/actions/runs/50516535191)).
+That check did not cover the subsequent local SDP integration.
 
 See the [hardware record](../research/hardware.md#m3-cli-preview--remaining-validation)
-for results and limitations on one pairing through Step 32. Follow the
+for results and limitations on one pairing through Step 33. Follow the
 [private submission procedure](m3-daemon-validation.md#31--controlled-individual-submission)
 for each separately approved attempt. Never infer consent from a past run.
+
+## Local exit review after d51a5d4
+
+The local integration adapts [PR 1](https://github.com/initeralabs/tuxt-messenger/pull/1)
+at `44d375f` to M3 recovery. The production dependency trees now exclude
+bluesdp. Strict notice generation passed for the CLI (24 dependencies)
+and daemon (131). Both the package recipe and staging test require it.
+The original probe and validation runner remain separate research tools.
+Earlier hardware results used the provider available at each run.
+
+Review found two recovery problems. A restarted daemon could report a
+clear gap before its first connection, and folder errors during submission
+could lose a scoped sharing denial. Regression tests exercise two clients
+before recovery, a different scope, all navigation stages in both
+directions, transport loss and lost acknowledgements.
+
+Final review also rejected multiple RFCOMM descriptors within one SDP
+protocol stack. Separate records retain the first-channel policy.
+When submission navigation reports a scoped permission refusal, the
+daemon commits pause and the original outcome in one transaction.
+Restart after that commit preserves any accepted receipt and leaves
+the next queued item pending. A crash before commit recovers an
+interrupted claim as unknown. It cannot guarantee a durable pause
+for a refusal that was never recorded. The local suite passed 221
+workspace tests and a serial rerun of 32 storage tests.
+
+### Isolated service recovery
+
+After building both debug binaries, run
+`python3 -I -B tests/systemd_recovery.py` as a normal user on a host with
+a running systemd user manager. Run separately from other daemon rehearsals.
+This starts a uniquely named transient service with a temporary home,
+synthetic phone, private bus and disposable keyring. It checks the packaged
+restart settings and restricts the daemon to Unix sockets. A safety timer
+and a two-start limit bound the rehearsal. No installed service, login
+setting or personal database is changed.
+
+The manager restarted the synthetic daemon once after a forced process
+exit. The replacement reopened encrypted storage and two clients agreed
+on the paused selection and empty outbox. Explicit stop removed the
+socket and the service stayed down beyond the restart interval.
+This checks supervision within an existing login. Startup at login,
+keyring availability during login and logout behavior need a separate
+disposable desktop session.
+
+### Package upgrade and profile evidence
+
+The [Arch lifecycle checks](arch.md#cross-schema-rehearsal) passed for
+a clean 0.1.0-3 install and two upgrades in disposable roots. A fixture
+built with the historical M2 binaries migrated an unpaired encrypted
+schema 2 store to schema 4. The new selection and draft survived restart.
+The previous M3 package from `d51a5d4` retained its selection, pause,
+draft and queued receipt after upgrade from 0.1.0-2. Reinstall, removal
+and offline unit toggles passed. No host packages were installed.
+
+[Step 33](../research/hardware.md#m3-receive-only-check-with-tuxt-sdp)
+passed a single authorized receive-only session after manual reconnection.
+No outgoing attempt was made with the new discovery code.
+
+### Remaining evidence
+
+- The [toolkit comparison](../decisions/toolkit-preview.md#decision-015)
+  led to GTK4 selection for M4. Neither fixture demonstrated automatic
+  draft focus restoration after a group view. A physical desktop with a
+  screen reader is still needed for spoken output and visual checks.
+- Only one phone is available. Keep the second physical phone, consented
+  group observations, RCS and fallback marked unverified. Queue isolation
+  and crash tests use synthetic submissions. A protocol comparison alone
+  does not validate a complete session.
+- Do not infer permission for new sends, publication or hardware access.

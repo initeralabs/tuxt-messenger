@@ -7,19 +7,20 @@
 ## M3 CLI preview compatibility summary
 
 These results apply to one existing Linux and stock iPhone pairing on
-development builds based on `53d24bb`. Recovery fixes landed between
+development builds based on `53d24bb` and `d51a5d4`. Recovery fixes landed between
 runs. The table describes observations across those builds. It does
 not certify a release, carrier, iOS version or adapter.
 
 | Capability | Observed result | Limits |
 | --- | --- | --- |
 | [Individual messaging](#m3-controlled-individual-submission) | One iMessage and one SMS, each observed once at the controlled destination | The phone chooses the service. RCS, fallback, replies and uncertain submissions lack M3 delivery evidence. |
+| [Tuxt SDP](#m3-receive-only-check-with-tuxt-sdp) | Step 33 synchronized over MAP and MNS after manual reconnection | Receive-only, before the final parser and durable pause fixes. No live rerun on the final tree. |
 | [Inbox](#m3-encrypted-restart-and-repeat-scan) | MAP and MNS worked and repeated scans retained local identities | A clear sync gap covers the scanned window only. Do not assume complete history. |
 | [Recovery](#m3-physical-link-recovery) | Rescans succeeded after link loss, phone restart with unlock, Linux suspend, adapter power cycle and managed BlueZ restart | Some baselines needed manual reconnection. BlueZ sometimes reported unresolved services even during successful scans. See the failed attempts below. |
 | [Sharing](#m3-sharing-disabled-before-connection) | MAP refused a new connection with sharing off. A fresh session succeeded after restoration. | Mid-session revocation behaved differently. Automatic resumption after denial is unverified. |
 | [Selection](#m3-poll-crash-recovery-selection-and-key-loss) | Switching to a synthetic second route paused access and rejected stale reads | Two physical phones and queue isolation on real hardware remain untested. |
 
-[Offline tests](../development/m3-checkpoints.md#hardware-validation-in-progress)
+[Offline tests](../development/m3-checkpoints.md#local-exit-review-after-d51a5d4)
 cover interruption during submission, held queues and detected groups.
 Keep detected groups read-only. The [remaining validation matrix](#m3-cli-preview--remaining-validation)
 lists the outstanding live checks.
@@ -303,6 +304,20 @@ In Step 32 the operator separately authorized an SMS-targeted submission
 and reported an accepted receipt, successful temporary cleanup and
 exactly one copy via SMS at the controlled destination.
 
+## M3 receive-only check with Tuxt SDP
+
+Step 33 used the local M3 integration of the [SDP client](../development/bluetooth.md#service-discovery)
+from `44d375f` on top of `d51a5d4`. Passive checks initially showed
+a disconnected bond. The operator reconnected the same iPhone and
+authorized one [isolated receive-only check](../development/m3-daemon-validation.md#19b--receive-only-validation).
+The cached bond was selected, MAP and MNS became active and the Inbox
+scan advanced the local change sequence and cleared the sync gap.
+Two clients agreed, the outbox was empty and pause and temporary cleanup
+passed. No message was sent. This establishes one receive-only session
+following manual connection. The earlier automatic recovery and outgoing
+delivery observations predate the SDP replacement. PBAP retrieval,
+RCS and simultaneous use of a second physical phone were outside this run.
+
 ## M3 CLI preview · remaining validation
 
 Start with the [isolated daemon workflow](../development/m3-daemon-validation.md).
@@ -314,7 +329,7 @@ before resuming a route. Use the [scoped outbox](../development/cli.md)
 and check every page while paused. Isolate the test login from other
 clients. Never start a daemon on an existing unpaused personal store. Do not reuse the M2 send helpers for this matrix.
 
-| Scenario | Offline evidence | Live evidence needed |
+| Scenario | Offline evidence | Live results and remaining validation |
 | --- | --- | --- |
 | Two saved phones | Synthetic SQLCipher scopes, stale watches and held queues | Repeat with two physical phones and independently confirm isolation and teardown |
 | Link recovery | Injected failures, scoped denial and suspend clock tests | Physical loss and sharing toggle observed. Automatic recovery passed after phone restart and Linux suspend with unresolved BlueZ services. An adapter cycle timed out, then a revised build recovered on a repeat. Managed BlueZ restart passed. Explicit MAP refusal and fresh connection after sharing restoration passed |
@@ -327,6 +342,36 @@ retry or queue entry that could dispatch. Stop on uncertainty. Never use
 a new request to probe delivery. Report only aggregate counts, pass or
 fail and sanitized limitations. Keep raw records and device details out
 of chat and the repository.
+
+## SDP discovery comparison
+
+On 2026-12-19 UTC, the working tree based on `f4be9e6` passed one
+read-only comparison. The powered default adapter had one paired, unblocked
+MAP candidate. BlueZ reported it disconnected before the test. Phone build,
+lock state, adapter model, firmware and carrier were not recorded.
+
+| Service | Tuxt compared with M0 |
+| --- | --- |
+| MAP Message Access Server | Both found the same RFCOMM channel |
+| PBAP Phonebook Access Server | Both found the same RFCOMM channel |
+
+The [comparison tool](../../tools/sdp-compare.bash) compiled the M0 probe's
+`channel` function and the provider's `discover` function into a temporary
+comparison package. It ran M0 first for each service and compared the results
+in memory. The test stopped at SDP discovery. It opened no RFCOMM or OBEX
+sessions, read no messages or contacts and sent no messages. This run
+does not establish profile access, reconnect behavior or multi-store support.
+
+### Repeating the comparison
+
+With workspace dependencies cached, run `tools/sdp-compare.bash --self-test`
+to check the comparison logic with synthetic results. For a separate hardware
+run, use `tools/sdp-compare.bash --live` in a private local terminal only.
+The tool requires exactly one paired MAP candidate in the BlueZ cache and
+rejects a blocked candidate. It reports only aggregate outcomes. Exit 0
+requires two matching channels, 2 indicates a preflight failure, 3 indicates
+an incomplete or mismatched comparison and 124 indicates a timeout.
+Keep live checks out of CI.
 
 ## M2 validation · 2026-12-19 UTC
 

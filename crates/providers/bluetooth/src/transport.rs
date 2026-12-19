@@ -2,18 +2,40 @@
 
 //! BlueZ transport and MNS advertisement adapted from the MPL-2.0 M1 runner.
 use super::*;
+use crate::sdp::Service;
 use bluer::{
     AdapterEvent,
     rfcomm::{Profile, ProfileHandle, ReqError, Role, Security, SecurityLevel, Socket, SocketAddr},
 };
-use bluesdp::{Uuid16, query_rfcomm_channel};
 use futures::StreamExt;
 use tuxt_obex::session::Limits;
 
-async fn open(addr: Address, profile: Uuid16) -> Result<Stream> {
+async fn discover(addr: Address, service: Service, budget: Duration) -> Result<Option<u8>> {
+    use bluer::{AddressType, l2cap};
+    timeout(budget, async {
+        let peer = l2cap::SocketAddr::new(addr, AddressType::BrEdr, 1);
+        let socket = l2cap::SeqPacket::connect(peer).await.map_err(|_| Error)?;
+        let socket = &socket;
+        sdp::query(service, |packet| async move {
+            if socket.send(&packet).await.map_err(|_| Error)? != packet.len() {
+                return Err(Error);
+            }
+            // One extra byte makes oversized, truncated packets detectable.
+            let mut reply = vec![0; sdp::MAX_PACKET + 1];
+            let size = socket.recv(&mut reply).await.map_err(|_| Error)?;
+            reply.truncate(size);
+            Ok(reply)
+        })
+        .await
+    })
+    .await
+    .map_err(|_| Error)?
+}
+
+async fn open(addr: Address, profile: Service) -> Result<Stream> {
     let mut channel = None;
     for _ in 0..4 {
-        if let Ok(Some(n)) = query_rfcomm_channel(&addr.to_string(), profile).await {
+        if let Ok(Some(n)) = discover(addr, profile, Duration::from_secs(5)).await {
             channel = Some(n);
             break;
         }
@@ -41,7 +63,7 @@ fn trusted_stream(stream: &Stream, expected: Address) -> bool {
 
 async fn open_secure(
     addr: Address,
-    profile: Uuid16,
+    profile: Service,
 ) -> std::result::Result<Stream, InboxCheckError> {
     let stream = open(addr, profile)
         .await
@@ -259,7 +281,7 @@ pub(super) async fn connect(
                 Ok(Readiness::Resolving)
             }
         },
-        async { open_secure(phone, Uuid16::MAP).await.map_err(|_| Error) },
+        async { open_secure(phone, Service::Map).await.map_err(|_| Error) },
     )
     .await?;
     let mut client = Client::connect(stream, Limits::default(), Mailbox::Inbox)
@@ -332,7 +354,7 @@ async fn listen(
 }
 
 pub(super) async fn contacts(phone: Address) -> Result<Vec<(String, String)>> {
-    let stream = open_secure(phone, Uuid16::PBAP).await.map_err(|_| Error)?;
+    let stream = open_secure(phone, Service::Pbap).await.map_err(|_| Error)?;
     let snapshot = tuxt_pbap::pull(stream, Limits::default(), Default::default())
         .await
         .map_err(|_| Error)?;
@@ -463,7 +485,7 @@ async fn open_probe(device: &bluer::Device) -> std::result::Result<Stream, Inbox
     {
         return Err(InboxCheckError::Peer);
     }
-    open_secure(address, Uuid16::MAP).await
+    open_secure(address, Service::Map).await
 }
 
 async fn probe_client<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(

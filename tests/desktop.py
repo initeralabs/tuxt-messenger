@@ -45,7 +45,7 @@ def wait_for(child, ready):
     raise RuntimeError("Private test process did not become ready")
 
 
-def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None):
+def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None, from_m2=False):
     # No inherited D-Bus, keyring, display, home or Bluetooth configuration.
     bus = root / "session"
     socket = root / "tuxt/tuxt.sock"
@@ -143,6 +143,45 @@ def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None):
 
     def select_device(device, rev):
         return cli("select-device", "--revision", str(rev), payload=device.encode())["revision"]
+
+    def check_m2_upgrade():
+        # M2 cannot bind without live Bluetooth. Upgrade a genuine unpaired
+        # store and create the first route and draft only after migration.
+        with running(env, binaries / "tuxtd") as service:
+            wait_for(service, socket.exists)
+            assert not cli("setup")["locked"]
+            assert "revision" not in check_clients()
+        assert service.returncode == 0 and not socket.exists()
+        encrypted = db.read_bytes()
+        assert encrypted and not encrypted.startswith(b"SQLite format 3")
+        upgrade()
+        assert db.read_bytes() == encrypted
+
+        address = secrets.token_hex(8) + "@example.invalid"
+        marker = secrets.token_hex(24)
+        with running(env, binaries / "tuxtd") as service:
+            wait_for(service, socket.exists)
+            check_clients()
+            assert cli("devices") == dict(revision=0, devices=[])
+            assert cli("setup", success=False)["error"] == "conflict"
+            device = save()
+            revision = select_device(device, 0)
+            assert revision > 0 and cli("status")["paused"]
+            edit = dict(recipient=address, text=marker, revision=revision, draft_revision=0)
+            assert cli("update-draft", "--stdin", payload=json.dumps(edit).encode())["draft_revision"] == 1
+        assert service.returncode == 0 and not socket.exists()
+        migrated = db.read_bytes()
+        assert migrated and migrated != encrypted and marker.encode() not in migrated
+        with running(env, binaries / "tuxtd") as service:
+            wait_for(service, socket.exists)
+            status = cli("status")
+            assert not status["locked"] and status["paused"] and not status["map"]
+            assert cli("devices") == dict(revision=revision, devices=[dict(device_id=device, selected=True)])
+            draft = cli("draft", "--revision", str(revision), payload=address.encode())
+            assert draft["draft_revision"] == 1 and draft["text"] == marker
+            page = cli("outbox", "--revision", str(revision))
+            assert page["rows"] == [] and not page["truncated"]
+        assert service.returncode == 0
 
     def check_upgrade():
         # Only the disposable session bus and keyring span both installations.
@@ -246,7 +285,10 @@ def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None):
                 return b"boolean true" in check.stdout
             wait_for(ring, ready)
             if upgrade is not None:
-                check_upgrade()
+                if from_m2:
+                    check_m2_upgrade()
+                else:
+                    check_upgrade()
                 return db
             with running(env, binaries / "tuxtd") as service:
                 wait_for(service, socket.exists)

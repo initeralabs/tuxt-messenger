@@ -34,7 +34,7 @@ def exercise(env, name):
     def command(*args):
         return subprocess.run(args, env=env, capture_output=True, timeout=4, check=True).stdout
 
-    def check(step, expected, pasted=True, matches=None, palette=""):
+    def check(step, expected, pasted=True, matches=None, palette="", wide=False):
         for _ in range(60):
             tree = json.loads(command("swaymsg", "-t", "get_tree", "-r"))
             node = tree
@@ -47,10 +47,20 @@ def exercise(env, name):
             if (palette in title and f"Unread {unread} · Matches {matches} " in title
                     and title.startswith(f"Fixture {step} {expected}")
                     and title.endswith(f"draft={str(pasted).lower()}")
-                    and node["rect"]["width"] <= 400):
+                    and (node["rect"]["width"] >= 800 if wide else 0 < node["rect"]["width"] <= 400)):
                 return
             time.sleep(0.1)
-        raise RuntimeError(f"{name} step {step} failed, observed {title}")
+        raise RuntimeError(f"{name} step {step} state or width mismatch")
+
+    # Clear the private clipboard, then ask the current widget to copy.
+    # A stale paste source must never be mistaken for restored editor focus.
+    def copy_matches(expected):
+        command("wl-copy", "--clear")
+        command("wtype", "-s", "150", "-M", "ctrl", "-k", "a", "-k", "c",
+                "-m", "ctrl", "-s", "350")
+        result = subprocess.run(["wl-paste", "--no-newline"], env=env,
+                                capture_output=True, timeout=4)
+        return result.returncode == 0 and result.stdout == expected.encode()
 
     command("swaymsg", "output * mode 500x800")
     check(0, "true 10000 0 0 false", pasted=False)
@@ -75,6 +85,12 @@ def exercise(env, name):
         command("wtype", "-s", "150", "-k", f"F{key}", "-s", "100")
         time.sleep(0.4)
         check(index, expected)
+        if index in (4, 7):
+            phase = "before group" if index == 4 else "on return"
+            copied = copy_matches("🐧\n🌙")
+            print(name, "draft copy", phase, copied, flush=True)
+            if index == 4 and not copied:
+                raise RuntimeError(f"{name} editor copy control failed")
         if index == 3:
             parent = Path(env["TUXT_FIXTURE_PARENT"])
             active = parent / "theme"
@@ -106,9 +122,25 @@ def exercise(env, name):
             for seq in range(3, 10):
                 swap(seq, dark if seq % 2 else light)
             check(index, expected, palette="palette=1e1e2e rejected=false")
+    print(name, "draft copy after group return and reconnect", copy_matches("🐧\n🌙"), flush=True)
+    command("wtype", "-s", "150", "-k", "F8", "-s", "350")
+    if not copy_matches("🐧\n🌙"):
+        raise RuntimeError(f"{name} explicit editor focus or copy failed")
+    check(10, steps[-1][1])
     command("wtype", "-s", "150", "-k", "F9", "-s", "300", "10001", "-s", "250")
     check(10, steps[-1][1], matches=1)
-    command("wtype", "-s", "150", "9", "-s", "250")
+    command("swaymsg", "output * mode 1280x800")
+    check(10, steps[-1][1], matches=1, wide=True)
+    command("swaymsg", "output * mode 500x800")
+    check(10, steps[-1][1], matches=1)
+    time.sleep(0.6)
+    retained = copy_matches("10001")
+    print(name, "search copy after resize", retained, flush=True)
+    if not retained:
+        command("wtype", "-s", "150", "-k", "F9", "-s", "350")
+        if not copy_matches("10001"):
+            raise RuntimeError(f"{name} explicit search focus or copy failed")
+    command("wtype", "-s", "150", "-k", "End", "-s", "200", "9", "-s", "400")
     check(10, steps[-1][1], matches=0)
     command("wtype", "-s", "150", "-M", "ctrl", "-k", "a", "-m", "ctrl",
             "-k", "BackSpace", "-s", "250")

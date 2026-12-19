@@ -28,6 +28,13 @@ jobs:
       - name: Encrypted upgrades and phone isolation (serial)
         run: cargo +stable test -p tuxt-storage --locked -- --test-threads=1
       - run: cargo +stable test --workspace --locked
+      - name: Keep bluesdp out of both packages
+        run: |
+          deps=$(cargo +stable tree --locked -p tuxtd -p tuxt-cli --edges normal,build --prefix none)
+          if grep -q '^bluesdp ' <<< "$deps"; then
+            echo "Unexpected bluesdp dependency in preview packages"
+            exit 1
+          fi
       - run: cargo +stable build --locked -p tuxtd -p tuxt-cli
       - name: Check attribution inventory
         run: python3 -I -B tests/attribution.py --test

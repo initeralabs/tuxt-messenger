@@ -34,33 +34,6 @@ SPDX_SHA256 = "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
 MACADDR_SHA256 = "53297eaaac87f6c139b2a6b8e94be8bcb594b7debcb13d12a22c2d1ad79718a5"
 
 
-BLUESDP = ("bluesdp", "0.1.1")
-BLUESDP_ARCHIVE = "65c60412d3f6d5d65cf171e722d5756e1ce02770522dbc1625cdeefe41c14d9b"
-BLUESDP_MANIFEST = "c47f2c434a094dfb396d625ca5941442b81d3e4f32d5ac42e3037ff895240bac"
-BLUESDP_SRC = "58b19fb84acce1c474de3a2b067703f62dddb6e79c2318217e60d6a1982e90d5"
-BLUESDP_TERMS = "f878d932ef7dda5e2e66a7012388559e69e78088504ff99a88d7ca81426610ae"
-BLUESDP_REVIEW = "Missing upstream copyright notice (MIT terms supplied by Tuxt)"
-
-
-def supplement_bluesdp(package, files):
-    root = Path(package["manifest_path"]).parent
-    # Cargo recorded a dirty checkout. Pin the reviewed source separately.
-    digest = hashlib.sha256()
-    for path in sorted((root / "src").rglob("*")):
-        if path.is_file():
-            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
-            digest.update(hashlib.sha256(path.read_bytes()).digest())
-    terms = (ROOT / "packaging/arch/attribution/bluesdp-MIT.txt").read_bytes()
-    if (files or package["license"] != "MIT"
-            or package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
-            or package["checksum"] != BLUESDP_ARCHIVE
-            or hashlib.sha256((root / "Cargo.toml.orig").read_bytes()).hexdigest() != BLUESDP_MANIFEST
-            or digest.hexdigest() != BLUESDP_SRC
-            or hashlib.sha256(terms).hexdigest() != BLUESDP_TERMS):
-        raise ValueError("Review changed bluesdp evidence")
-    files["bluesdp-MIT.txt"] = terms
-
-
 def cargo(command, *args):
     return subprocess.check_output(
         ["cargo", command, "--locked", "--offline", *args], cwd=ROOT, text=True, timeout=120
@@ -139,10 +112,7 @@ def notices(package):
     issues = []
     if not package["license"] and not declared:
         issues.append("Missing license declaration")
-    if (package["name"], package["version"]) == BLUESDP:
-        supplement_bluesdp(package, files)
-        issues.append(BLUESDP_REVIEW)
-    elif not any("/" not in name and name.lower().startswith(("license", "licence", "copying"))
+    if not any("/" not in name and name.lower().startswith(("license", "licence", "copying"))
                for name in files) and not declared and not choice:
         issues.append("Missing upstream license file")
     if any(not data.strip() for data in files.values()):
@@ -197,16 +167,9 @@ def test():
         assert (ROOT / "packaging/arch/SQLCipher.LICENSE").read_bytes() in (first / "tuxtd.txt").read_bytes()
         assert b"sqlcipher/LICENSE" not in (first / "tuxt.txt").read_bytes()
         assert not any(row["review"] for row in inventory["tuxt"])
-        # Changes require an explicit review of the release checklist.
-        assert {row["package"] for row in inventory["tuxtd"] if row["review"]} == {
-            "bluesdp 0.1.1"
-        }
-        sdp = next(row for row in inventory["tuxtd"] if row["package"] == "bluesdp 0.1.1")
-        assert sdp["review"] == [BLUESDP_REVIEW]
-        assert sdp["files"] == {"bluesdp-MIT.txt": BLUESDP_TERMS}
-        terms = (ROOT / "packaging/arch/attribution/bluesdp-MIT.txt").read_bytes()
-        assert terms in (first / "tuxtd.txt").read_bytes()
-        assert terms not in (first / "tuxt.txt").read_bytes()
+        assert not any(row["review"] for row in inventory["tuxtd"])
+        for rows in inventory.values():
+            assert not any(row["package"].startswith("bluesdp ") for row in rows)
         selected = {row["package"]: row for row in inventory["tuxtd"] if row["choice"]}
         assert set(selected) == {" ".join(key) for key in APACHE_CHOICES}
         for name, row in selected.items():
@@ -221,15 +184,7 @@ def test():
                 continue
             for package in packages:
                 key = package["name"], package["version"]
-                if key == BLUESDP:
-                    for change, files in (({"license": "other"}, {}), ({}, {"NOTICE": b"new"})):
-                        try:
-                            supplement_bluesdp(dict(package, **change), files)
-                        except ValueError:
-                            pass
-                        else:
-                            raise AssertionError("Unreviewed bluesdp evidence accepted")
-                elif key not in APACHE_CHOICES:
+                if key not in APACHE_CHOICES:
                     continue
                 try:
                     notices(dict(package, checksum=""))

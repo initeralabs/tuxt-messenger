@@ -511,6 +511,59 @@ async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
     assert!(client.call(Method::Connect).await.is_err());
     let status = client.call(Method::Status).await.unwrap();
     assert!(status["paused"] == false && status["permission_required"] == false);
+    assert!(status["gap"] == true && status["map"] == false);
     assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn unpaused_restart_reports_a_gap_before_recovery() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    server.stop().await;
+
+    let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    let offline = first.call(Method::Status).await.unwrap();
+    assert!(offline["configured"] == true && offline["paused"] == false);
+    assert!(offline["gap"] == true && offline["map"] == false);
+    assert!(offline == second.call(Method::Status).await.unwrap());
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
+
+    // A reconnect tick may not dispatch the queue.
+    assert!(!server.service.recovery_tick().await);
+    let online = first.call(Method::Status).await.unwrap();
+    assert!(online["map"] == true && online["gap"] == false);
+    fake.status.lock().unwrap().gap = true;
+    assert!(second.call(Method::Status).await.unwrap()["gap"] == true);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn submission_denial_pauses_the_next_queue_item_before_restart() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let first = token();
+    let second = token();
+    client.call(queued(&first, 1, true)).await.unwrap();
+    client.call(queued(&second, 1, true)).await.unwrap();
+    fake.deny_return_to_inbox.store(true, Ordering::Release);
+    server.service.dispatch_queued(server.policy.clone()).await;
+    // Stop without giving the recovery worker a chance to persist the denial.
+    server.stop().await;
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    assert!(client.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
+    server.service.dispatch_queued(server.policy.clone()).await;
+    assert!(client.call(queued(&first, 1, true)).await.unwrap()["status"] == "accepted");
+    assert!(client.call(queued(&second, 1, true)).await.unwrap()["status"] == "queued");
+    assert_eq!(fake.connects.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
     server.stop().await;
 }

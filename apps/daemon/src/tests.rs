@@ -47,6 +47,7 @@ struct Fake {
     pause: AtomicBool,
     lock_before_write: AtomicBool,
     deny_map_on_fetch: AtomicBool,
+    deny_return_to_inbox: AtomicBool,
     before_guard: Option<Arc<Notify>>,
     written: Notify,
     resume: Notify,
@@ -124,6 +125,11 @@ impl Phone for Fake {
         self.written.notify_one();
         if self.pause.load(Ordering::Acquire) {
             self.resume.notified().await;
+        }
+        if self.deny_return_to_inbox.swap(false, Ordering::AcqRel) {
+            let mut status = self.status.lock().unwrap();
+            status.map = false;
+            status.permission_required = true;
         }
         if self.uncertain.load(Ordering::Acquire) {
             Outcome::Unknown

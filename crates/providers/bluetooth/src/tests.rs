@@ -117,17 +117,77 @@ async fn submission_ack_survives_failed_navigation_and_lost_ack_is_unknown() {
             let mut link = link(io).await;
             let recipient = format!("{}@example.invalid", Uuid::now_v7());
             let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+            let (updates, status) = watch::channel(Status::default());
             assert_eq!(
-                link.submit(attempt, Box::pin(async { true })).await,
+                link.submit(attempt, Box::pin(async { true }), &updates)
+                    .await,
                 if acknowledge {
                     Outcome::Accepted
                 } else {
                     Outcome::Unknown
                 }
             );
+            assert!(!status.borrow().permission_required);
             assert!(link.client.is_none());
         };
         tokio::join!(desktop, server);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn submission_navigation_denials_stop_recovery_without_changing_delivery_evidence() {
+    for step in 0..4 {
+        for refusal in [Some(0xc1), Some(0xc3), Some(0xc4), None] {
+            let (io, peer) = duplex(128);
+            let server = async move {
+                let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+                handshake(&mut peer).await;
+                for index in 0..=step {
+                    if index == 2 {
+                        let digit = format!("{:x}", 7).as_bytes()[0];
+                        expect(&mut peer, 0x82, &[1, 0, 7, 0, digit, 0, 0]).await;
+                    }
+                    assert_eq!(peer.read().await.unwrap().code, 0x85);
+                    if index < step {
+                        peer.write(0xa0, &[]).await.unwrap();
+                    } else if let Some(code) = refusal {
+                        peer.write(code, &[]).await.unwrap();
+                    }
+                }
+                // Timeout or refusal consumes the session. No further PUT is allowed.
+                assert!(peer.read().await.is_err());
+            };
+            let desktop = async move {
+                let mut link = link(io).await;
+                let (updates, status) = watch::channel(Status {
+                    scope: Some(link.scope),
+                    map: true,
+                    ..Status::default()
+                });
+                let recipient = format!("{}@example.invalid", Uuid::now_v7());
+                let attempt = Attempt::new(&recipient, &Uuid::now_v7().to_string()).unwrap();
+                let result = link
+                    .submit(attempt, Box::pin(async { true }), &updates)
+                    .await;
+                assert_eq!(
+                    result,
+                    if step < 2 {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Accepted
+                    }
+                );
+                assert!(link.client.is_none());
+                let denied = matches!(refusal, Some(0xc1 | 0xc3));
+                assert_eq!(status.borrow().denied_for(link.scope), denied);
+                assert_eq!(
+                    status.borrow().denial_stage(),
+                    denied.then_some("navigation")
+                );
+                assert!(!status.borrow().denied_for(scope()));
+            };
+            tokio::join!(desktop, server);
+        }
     }
 }
 
@@ -325,7 +385,9 @@ async fn guard_denial_or_timeout_after_navigation_writes_no_put() {
                 }
                 false
             });
-            assert_eq!(link.submit(attempt, guard).await, Outcome::Failed);
+            let (updates, status) = watch::channel(Status::default());
+            assert_eq!(link.submit(attempt, guard, &updates).await, Outcome::Failed);
+            assert!(!status.borrow().permission_required);
             assert!(link.client.is_none());
         };
         tokio::join!(desktop, server);

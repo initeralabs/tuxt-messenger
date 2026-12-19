@@ -1,6 +1,6 @@
 # Local client and CLI
 
-See [M3 device, draft, queue and cursor commands](m3-checkpoints.md#operator-contract).
+See the [preview limits](m3-preview.md) and [device, draft, queue and cursor commands](m3-checkpoints.md#operator-contract).
 
 Build the sibling executables with `cargo build --locked -p tuxtd -p tuxt-cli`.
 Start `tuxtd` in the user's private desktop session. The CLI checks the private
@@ -24,6 +24,9 @@ it into a shell command. Single-line input may end in LF or CRLF.
 | `tuxt setup` | Explicit first setup |
 | `tuxt unlock` | Request access to the existing store and retry |
 | `tuxt status` | Check current service and phone capabilities |
+| `tuxt devices` | Check the selected local ID and current selection revision |
+| `tuxt save-device` | Supply one locator on stdin. Saving alone leaves the selection unchanged |
+| `tuxt select-device --revision N` | Supply a saved local ID on stdin. Switching leaves the new route paused |
 | `tuxt pair` | Supply one phone's Bluetooth address on stdin for pairing or reuse |
 | `tuxt connect`, `tuxt disconnect` | Control the configured phone connection |
 | `tuxt contacts` | Read the cache. Use `--refresh` to request a fresh phonebook |
@@ -31,8 +34,11 @@ it into a shell command. Single-line input may end in LF or CRLF.
 | `tuxt messages` | Read cached history. Use `--address` with an exact address on stdin to filter |
 | `tuxt search` | Supply a single-line query of up to 4096 bytes on stdin for cached search |
 | `tuxt watch --after SEQ` | Follow changes after a snapshot sequence. Omitting `--after SEQ` starts at zero |
+| `tuxt draft --revision N` | Read the draft for one direct recipient supplied on stdin |
+| `tuxt update-draft --stdin` | Update or delete a draft using the selection and draft revisions |
 | `tuxt request-id` | Generate a local UUID to keep privately before submitting |
 | `tuxt send --stdin` | Read one direct request as a JSON object |
+| `tuxt queue --stdin` | Authorize one delayed submission with a revision and explicit consent. It can dispatch immediately if online |
 | `tuxt outbox --revision N` | Review pending, queued, submitting and unknown items on the selected phone |
 | `tuxt receipt --revision N` | Read a private request UUID on stdin. Inspect its saved outcome without submitting anything |
 | `tuxt cancel` | Read a local message UUID on stdin and attempt cancellation before dispatch |

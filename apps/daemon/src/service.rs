@@ -289,15 +289,18 @@ impl Service {
         match method {
             Method::Status => {
                 let mut status = self.phone.status();
-                if status.scope.is_some() && status.scope != registry.selected {
+                if status.scope != registry.selected {
                     status = Default::default();
                 }
                 let paused = match registry.selected {
                     Some(scope) => store.paused(scope).await.map_err(storage)?,
                     None => false,
                 };
+                // After restart the provider has no observations until recovery.
+                // A missing session cannot certify an uninterrupted scan.
+                let gap = status.gap || (registry.selected.is_some() && !paused && !status.map);
                 let mut value = json!({"locked":false,"paused":paused,"permission_required":status.permission_required,"paired":status.paired,
-                "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":status.gap,
+                "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":gap,
                 "configured":registry.selected.is_some(),
                 "sequence":store.high_water().await.map_err(storage)?});
                 if let (Some(observed), Some(scope)) = (&self.observed, registry.selected) {
@@ -664,7 +667,10 @@ impl Service {
             Outcome::Failed => SendStatus::Failed,
             Outcome::Unknown => SendStatus::Unknown,
         };
-        match store.finish(id, status).await {
+        // A refusal on the way back to Inbox can follow an accepted PUT.
+        // Do not wait for a recovery tick to make this pause durable.
+        let denied = self.phone.status().denied_for(scope);
+        match store.finish_with_pause(id, status, denied).await {
             Ok(result) => Ok(receipt(result)),
             Err(_) => {
                 self.locked.store(true, Ordering::Release);
