@@ -3,6 +3,7 @@
 //! Single phone, one MAP actor, independently acknowledged notifications.
 #![forbid(unsafe_code)]
 mod inbox;
+mod sdp;
 #[cfg(test)]
 mod tests;
 mod transport;

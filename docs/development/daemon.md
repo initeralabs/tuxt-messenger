@@ -106,8 +106,9 @@ Never replay an uncertain submission.
 ## Dependencies
 
 The SDK uses serde, serde_json, Tokio, uuid and rustix. The daemon uses async-trait
-for injectable boundaries and the provider reuses bluer, bluesdp and the
-existing protocol crates. The [storage review](storage.md#build-and-distribution-review)
+for injectable boundaries. The provider uses bluer for BlueZ and L2CAP,
+[Tuxt's SDP client](bluetooth.md#service-discovery) for channel lookup and
+the existing protocol crates for messaging and contacts. The [storage review](storage.md#build-and-distribution-review)
 covers native code. The additional Cargo license exception for subtle 2.6.1
 is limited to that version. This BSD-3-Clause dependency of the digest stack
 requires preserving notices and the disclaimer and observing non-endorsement

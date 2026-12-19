@@ -24,7 +24,7 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   Only current NewMessage events for the default MAS and an inbox or missing
   folder are eligible. Overflow of the 32-entry callback queue immediately
   flags a gap. Loss during a scan stays visible until a later full pass. Account for the M2 assumption of one default MAS per phone.
-  The SDP library resolves a channel without exposing store identity.
+  The SDP client resolves a channel without exposing store identity.
   Callbacks for instances other than zero are ignored. Multiple stores,
   replacement of a bond and detecting store resets remain unsupported.
 - Status reports the last known pairing, active MAP session, connected MNS
@@ -32,6 +32,30 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   ANCS stays disabled. PBAP only runs on explicit refresh. A failed refresh
   leaves the daemon's prior snapshot intact. Expanded name and number pairs
   have an 8 MiB aggregate limit and at most 65,536 rows.
+
+## Service discovery
+
+The [SDP client](../../crates/providers/bluetooth/src/sdp.rs) implements
+ServiceSearchAttribute from the [Bluetooth Core specification, Vol 3, Part B](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host/service-discovery-protocol--sdp--specification.html).
+It requests only ProtocolDescriptorList (0x0004) for the MAP Message Access
+Server (0x1132) or PBAP Phonebook Access Server (0x112F). It uses the first
+RFCOMM channel in the range 1–30. This retains the single-store assumption.
+
+The [transport](../../crates/providers/bluetooth/src/transport.rs) opens a
+BR/EDR L2CAP sequenced-packet socket on PSM 1 using bluer. Each of up to four
+discovery attempts has five seconds for connection and all replies. Each
+reply must match its transaction and declared lengths. The client echoes
+opaque continuation states of up to 16 bytes on the same socket and collects
+at most 32 fragments of 512 bytes each before decoding. Discovery retries
+cannot submit messages.
+
+Run `cargo test --locked -p tuxt-bluetooth sdp::` for synthetic packet tests.
+In a [read-only hardware comparison](../research/hardware.md#sdp-discovery-comparison)
+on one paired phone, both MAP and PBAP channels matched M0.
+The M0 probe and M1 runner retain
+`bluesdp` for comparison, so it remains in the workspace lockfile.
+CI checks the daemon separately with
+`cargo tree --locked -p tuxtd --edges normal,build --prefix none`.
 
 ## Reconciliation and submission
 

@@ -24,6 +24,13 @@ jobs:
       - run: cargo +stable test -p tuxt-pbap -p tuxt-ancs --locked
       - run: cargo +stable test -p tuxt-simulator --locked
       - run: cargo +stable test --workspace --locked
+      - name: Keep bluesdp out of the daemon
+        run: |
+          deps=$(cargo +stable tree --locked -p tuxtd --edges normal,build --prefix none)
+          if grep -q '^bluesdp ' <<< "$deps"; then
+            echo "Unexpected bluesdp dependency in tuxtd"
+            exit 1
+          fi
       - run: cargo +stable build --locked -p tuxtd -p tuxt-cli
       - name: Synthetic private send checks
         run: python3 -I -B tests/m2_send_check.py

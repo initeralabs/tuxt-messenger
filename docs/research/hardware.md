@@ -14,6 +14,36 @@ Use a stock iPhone, a Linux Bluetooth adapter and controlled recipient devices. 
 4. Repeat while locked and after disconnecting and reconnecting. Send from the iPhone while connected and while disconnected. Record what was missed, duplicated or subsequently retrieved.
 5. Repeat with contact sharing off and on. Test BLE separately. Disable Linux IP networking for the default-path check while leaving the phone's normal connectivity available.
 
+## SDP discovery comparison
+
+On 2026-12-19 UTC, the working tree based on `f4be9e6` passed one
+read-only comparison. The powered default adapter had one paired, unblocked
+MAP candidate. BlueZ reported it disconnected before the test. Phone build,
+lock state, adapter model, firmware and carrier were not recorded.
+
+| Service | Tuxt compared with M0 |
+| --- | --- |
+| MAP Message Access Server | Both found the same RFCOMM channel |
+| PBAP Phonebook Access Server | Both found the same RFCOMM channel |
+
+The [comparison tool](../../tools/sdp-compare.bash) compiled the M0 probe's
+`channel` function and the provider's `discover` function into a temporary
+comparison package. It ran M0 first for each service and compared the results
+in memory. The test stopped at SDP discovery. It opened no RFCOMM or OBEX
+sessions, read no messages or contacts and sent no messages. This run
+does not establish profile access, reconnect behavior or multi-store support.
+
+### Repeating the comparison
+
+With workspace dependencies cached, run `tools/sdp-compare.bash --self-test`
+to check the comparison logic with synthetic results. For a separate hardware
+run, use `tools/sdp-compare.bash --live` in a private local terminal only.
+The tool requires exactly one paired MAP candidate in the BlueZ cache and
+rejects a blocked candidate. It reports only aggregate outcomes. Exit 0
+requires two matching channels, 2 indicates a preflight failure, 3 indicates
+an incomplete or mismatched comparison and 124 indicates a timeout.
+Keep live checks out of CI.
+
 ## M2 validation · 2026-12-19 UTC
 
 One existing bond, uncommitted workspace based on `efff49d`. These results
