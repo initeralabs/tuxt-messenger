@@ -39,6 +39,7 @@ struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
     locked: AtomicBool,
     status: Mutex<Status>,
+    submissions: AtomicUsize,
     attempts: AtomicUsize,
     uncertain: AtomicBool,
     pause: AtomicBool,
@@ -95,6 +96,7 @@ impl Phone for Fake {
         }])
     }
     async fn submit(&self, request: SendRequest, guard: tuxt_bluetooth::DispatchGuard) -> Outcome {
+        self.submissions.fetch_add(1, Ordering::SeqCst);
         assert!(self.status().scope == Some(request.scope));
         if self.lock_before_write.load(Ordering::Acquire) {
             self.locked.store(true, Ordering::Release);
@@ -540,4 +542,63 @@ async fn cancellation_while_another_send_owns_the_session_wins_before_claim() {
     assert!(observer.call(send(&id, &text)).await.unwrap() == cancelled);
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
     server.stop().await;
+}
+
+#[tokio::test]
+async fn recovered_intents_never_reach_provider_even_on_connected_replay() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let scope = fake.status().scope.unwrap();
+    server.stop().await;
+
+    // Leave one unclaimed intent and one interrupted claim in the encrypted store.
+    let instance = Instance::bind(base.path(), base.path()).unwrap();
+    let (tag, _receiver) = oneshot::channel();
+    let source = crate::keys::Source {
+        vault: fake.clone(),
+        runtime: tokio::runtime::Handle::current(),
+        interactive: false,
+        tag,
+    };
+    let store = tuxt_storage::Store::open(instance.data.clone(), Mode::Existing, source)
+        .await
+        .unwrap();
+    let mut cases = Vec::new();
+    for status in ["failed", "unknown"] {
+        let id = token();
+        let body = token();
+        let (receipt, fresh) = store
+            .prepare(SendRequest {
+                caller: "local-cli".into(),
+                request_id: id.clone(),
+                scope,
+                recipient: format!("{id}@example.invalid"),
+                body: body.clone(),
+            })
+            .await
+            .unwrap();
+        assert!(fresh);
+        if status == "unknown" {
+            assert!(store.claim(receipt.id, scope).await.unwrap());
+        }
+        cases.push((id, body, status, receipt.id));
+    }
+    store.close().await.unwrap();
+    drop(instance);
+
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    server.service.open(Mode::Existing, false).await.unwrap();
+    for connected in [false, true] {
+        if connected {
+            client.call(Method::Connect).await.unwrap();
+        }
+        for (id, body, status, message) in &cases {
+            let result = client.call(send(id, body)).await.unwrap();
+            assert!(result["status"] == *status && result["message_id"] == message.0.to_string());
+        }
+    }
+    server.stop().await;
+    assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
 }

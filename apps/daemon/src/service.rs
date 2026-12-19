@@ -34,6 +34,7 @@ fn storage(e: StorageError) -> Error {
     match e {
         StorageError::MissingKey | StorageError::Locked | StorageError::Unreadable => Error::Locked,
         StorageError::Conflict | StorageError::WrongRoute => Error::Conflict,
+        StorageError::Expired => Error::Expired,
         StorageError::Invalid => Error::Invalid,
         _ => Error::Unavailable,
     }
@@ -301,7 +302,7 @@ impl Service {
 
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {
         let _guard = self.session.lock().await;
-        let saved = store.route().await.map_err(storage)?;
+        let saved = store.connection_route().await.map_err(storage)?;
         let pair = saved.is_none();
         let route = match (saved, locator) {
             (Some(saved), Some(requested)) if !saved.locator.eq_ignore_ascii_case(&requested) => {

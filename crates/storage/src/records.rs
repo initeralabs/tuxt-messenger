@@ -85,15 +85,10 @@ fn store_evidence(db: &Connection, id: MessageId, conflict: bool, value: &Eviden
     Ok(())
 }
 
-pub(super) fn apply(
-    db: &mut Connection,
-    input: Observation,
-) -> Result<(MessageId, Option<Change>)> {
+pub(super) fn apply(db: &mut Connection, input: Observation) -> Result<(MessageId, bool)> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let scope = scope_key(input.scope);
-    if crate::history::route(&tx)?.is_some_and(|r| r.scope != input.scope) {
-        return Err(Error::WrongRoute);
-    }
+    crate::history::require_route(&tx, input.scope)?;
     let mapped = tx
         .query_row(
             "SELECT message_id FROM external_messages WHERE scope=? AND external_id=?",
@@ -131,20 +126,14 @@ pub(super) fn apply(
         WHERE excluded.checkpoint > progress.checkpoint",
         params![scope, input.checkpoint.to_be_bytes()],
     )?;
-    let change = if changed {
+    if changed {
         tx.execute(
             "INSERT INTO changes(message_id) VALUES (?)",
             [id.0.as_bytes()],
         )?;
-        Some(Change {
-            sequence: tx.last_insert_rowid(),
-            id,
-        })
-    } else {
-        None
-    };
+    }
     tx.commit()?;
-    Ok((id, change))
+    Ok((id, changed))
 }
 
 pub(super) fn checkpoint(db: &Connection, scope: Scope) -> Result<Option<u64>> {

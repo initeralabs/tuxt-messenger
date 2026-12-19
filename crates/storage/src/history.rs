@@ -32,19 +32,23 @@ pub struct Snapshot {
 
 pub(super) fn route(db: &Connection) -> Result<Option<Route>> {
     Ok(db
-        .query_row("SELECT scope,locator FROM route", [], |r| {
-            let key: [u8; 64] = r.get(0)?;
-            let parts = key.as_chunks::<16>().0;
-            Ok(Route {
-                scope: Scope {
-                    provider: Uuid::from_bytes(parts[0]),
-                    account: Uuid::from_bytes(parts[1]),
-                    device: Uuid::from_bytes(parts[2]),
-                    store: Uuid::from_bytes(parts[3]),
-                },
-                locator: r.get(1)?,
-            })
-        })
+        .query_row(
+            "SELECT scope,locator FROM selection JOIN route USING(scope)",
+            [],
+            |r| {
+                let key: [u8; 64] = r.get(0)?;
+                let parts = key.as_chunks::<16>().0;
+                Ok(Route {
+                    scope: Scope {
+                        provider: Uuid::from_bytes(parts[0]),
+                        account: Uuid::from_bytes(parts[1]),
+                        device: Uuid::from_bytes(parts[2]),
+                        store: Uuid::from_bytes(parts[3]),
+                    },
+                    locator: r.get(1)?,
+                })
+            },
+        )
         .optional()?)
 }
 
@@ -54,6 +58,81 @@ pub(super) fn require_route(db: &Connection, scope: Scope) -> Result<()> {
     } else {
         Err(Error::WrongRoute)
     }
+}
+
+fn connection_route(db: &Connection) -> Result<Option<Route>> {
+    let selected = route(db)?;
+    if selected.is_none() && db.prepare("SELECT 1 FROM route")?.exists([])? {
+        return Err(Error::WrongRoute);
+    }
+    Ok(selected)
+}
+
+fn save(db: &Connection, value: &Route) -> Result<()> {
+    if value.locator.trim().is_empty()
+        || value.locator.trim() != value.locator
+        || value.locator.len() > 512
+        || value.locator.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid);
+    }
+    let key = scope_key(value.scope);
+    if let Some(locator) = db
+        .query_row("SELECT locator FROM route WHERE scope=?", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        return if locator == value.locator {
+            Ok(())
+        } else {
+            Err(Error::WrongRoute)
+        };
+    }
+    // A locator is a collision check, never proof of ownership of orphaned data.
+    if db
+        .prepare(
+            "SELECT 1 FROM route WHERE locator=?1
+        UNION ALL SELECT 1 FROM external_messages WHERE scope=?2
+        UNION ALL SELECT 1 FROM progress WHERE scope=?2",
+        )?
+        .exists(params![value.locator, key])?
+    {
+        return Err(Error::Conflict);
+    }
+    db.execute(
+        "INSERT INTO route(scope,locator) VALUES (?,?)",
+        params![key, value.locator],
+    )?;
+    Ok(())
+}
+
+fn select(db: &Connection, scope: Scope, expected: i64) -> Result<()> {
+    let revision = db.query_row("SELECT revision FROM selection", [], |r| r.get::<_, i64>(0))?;
+    if revision != expected {
+        return Err(Error::Conflict);
+    }
+    if route(db)?.is_some_and(|r| r.scope == scope) {
+        return Ok(());
+    }
+    let key = scope_key(scope);
+    if !db
+        .prepare("SELECT 1 FROM route WHERE scope=?")?
+        .exists([key])?
+    {
+        return Err(Error::WrongRoute);
+    }
+    if db
+        .prepare("SELECT 1 FROM outbox WHERE status='submitting'")?
+        .exists([])?
+    {
+        return Err(Error::Conflict);
+    }
+    db.execute(
+        "UPDATE selection SET scope=?,revision=revision+1,replay_floor=?",
+        params![key, high_water(db)?],
+    )?;
+    Ok(())
 }
 
 fn high_water(db: &Connection) -> Result<i64> {
@@ -75,23 +154,49 @@ impl Store {
         self.call(|db| route(db)).await
     }
 
+    /// Only an empty registry permits first pairing. Check before provider I/O.
+    pub async fn connection_route(&self) -> Result<Option<Route>> {
+        self.call(|db| connection_route(db)).await
+    }
+
     /// Initial binding only. Reconnecting cannot replace an existing route.
     pub async fn bind(&self, value: Route) -> Result<()> {
         self.call(move |db| {
-            if value.locator.trim().is_empty() || value.locator.len() > 512 {
-                return Err(Error::Invalid);
-            }
-            match route(db)? {
-                Some(current) if current == value => Ok(()),
-                Some(_) => Err(Error::WrongRoute),
-                None => {
-                    db.execute(
-                        "INSERT INTO route(singleton,scope,locator) VALUES (1,?,?)",
-                        params![scope_key(value.scope), value.locator],
-                    )?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(current) = connection_route(&tx)? {
+                return if current == value {
                     Ok(())
-                }
+                } else {
+                    Err(Error::WrongRoute)
+                };
             }
+            save(&tx, &value)?;
+            select(&tx, value.scope, 0)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    // Only offline tests may change the route until IPC supports scoped sessions.
+    #[cfg(test)]
+    pub(super) async fn save_route(&self, value: Route) -> Result<()> {
+        self.call(move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            save(&tx, &value)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn select_route(&self, scope: Scope, expected: i64) -> Result<()> {
+        self.call(move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            select(&tx, scope, expected)?;
+            tx.commit()?;
+            Ok(())
         })
         .await
     }

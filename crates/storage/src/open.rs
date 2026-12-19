@@ -22,7 +22,7 @@ pub trait KeySource: Send + 'static {
     fn load(self, mode: Mode) -> Result<Key>;
 }
 
-fn keyed(path: &Path, key: &Key) -> Result<Connection> {
+pub(super) fn keyed(path: &Path, key: &Key) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -58,7 +58,7 @@ fn keyed(path: &Path, key: &Key) -> Result<Connection> {
 const APPLICATION: i32 = 0x54555854;
 const FIRST: &str = include_str!("001.sql");
 
-fn initialize(dir: &Path, path: &Path, key: &Key, migration: &str) -> Result<()> {
+pub(super) fn initialize(dir: &Path, path: &Path, key: &Key, migration: &str) -> Result<()> {
     let stage = NamedTempFile::new_in(dir)?;
     let mut db = keyed(stage.path(), key)?;
     let tx = db.transaction()?;
@@ -106,22 +106,44 @@ pub(super) fn open(dir: &Path, mode: Mode, source: impl KeySource) -> Result<Con
         initialize(dir, &path, &key, FIRST)?;
     }
     let mut db = keyed(&path, &key)?;
-    upgrade(&mut db, include_str!("002.sql"))?;
+    upgrade(&mut db, include_str!("003.sql"))?;
     Ok(db)
 }
 
-fn upgrade(db: &mut Connection, migration: &str) -> Result<()> {
-    let app: i32 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if app != APPLICATION || !matches!(version, 1 | 2) {
+pub(super) fn upgrade(db: &mut Connection, migration: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let app: i32 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+    let version: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if app != APPLICATION || !(1..=3).contains(&version) {
         return Err(Error::Schema);
     }
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if version == 1 {
+        tx.execute_batch(include_str!("002.sql"))?;
+    }
+    if version < 3 {
         tx.execute_batch(migration)?;
-        tx.pragma_update(None, "user_version", 2)?;
+        tx.pragma_update(None, "user_version", 3)?;
     }
     crate::outbox::recover(&tx)?;
+    // Resolve the view and its dependencies before publishing the upgrade.
+    tx.prepare("SELECT scope,message_id,address,body,observed_ms,ambiguous,outbound FROM history")?;
+    if tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? != 3
+        || tx.prepare("PRAGMA foreign_key_check")?.exists([])?
+        || !tx
+            .prepare("SELECT revision,replay_floor FROM selection WHERE singleton=1")?
+            .exists([])?
+        || tx
+            .prepare("SELECT 1 FROM external_messages GROUP BY message_id HAVING min(scope) <> max(scope)")?
+            .exists([])?
+        || tx
+            .prepare("SELECT 1 FROM outbox JOIN evidence USING(message_id)")?
+            .exists([])?
+        || tx
+            .prepare("SELECT 1 FROM outbox JOIN external_messages USING(message_id)")?
+            .exists([])?
+    {
+        return Err(Error::Schema);
+    }
     tx.commit()?;
     Ok(())
 }
@@ -165,7 +187,7 @@ mod tests {
         )
         .unwrap();
         let change = crate::records::next_change(&db, 0).unwrap();
-        let migration = include_str!("002.sql");
+        let migration = include_str!("003.sql");
         let invalid = format!("{migration} CREATE TABLE messages(id);");
         assert!(upgrade(&mut db, &invalid).is_err());
         drop(db);

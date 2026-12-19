@@ -2,7 +2,7 @@
 
 use crate::{Error, Result, Store, history::require_route, records::scope_key};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use tuxt_core::{Change, MessageId, Scope, Uuid, individual_address};
+use tuxt_core::{MessageId, Scope, Uuid, individual_address};
 
 #[derive(Clone)]
 pub struct SendRequest {
@@ -44,6 +44,7 @@ pub struct Receipt {
 }
 
 fn lookup(db: &Connection, request: &SendRequest) -> Result<Option<Receipt>> {
+    require_route(db, request.scope)?;
     let result = db
         .query_row(
             "SELECT message_id,status,scope=? AND recipient=? AND body=? FROM outbox
@@ -94,21 +95,15 @@ impl Store {
         self.call(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let (value, changed) = operation(&tx)?;
-            let change = if let Some(id) = changed {
+            if let Some(id) = changed {
                 tx.execute(
                     "INSERT INTO changes(message_id) VALUES (?)",
                     [id.0.as_bytes()],
                 )?;
-                Some(Change {
-                    sequence: tx.last_insert_rowid(),
-                    id,
-                })
-            } else {
-                None
-            };
+            }
             tx.commit()?;
-            if let Some(change) = change {
-                let _ = events.send(change);
+            if changed.is_some() {
+                let _ = events.send(());
             }
             Ok(value)
         })
@@ -126,7 +121,6 @@ impl Store {
             if let Some(receipt) = lookup(tx, &request)? {
                 return Ok(((receipt, false), None));
             }
-            require_route(tx, request.scope)?;
             if !individual_address(&request.recipient)
                 || [&request.caller, &request.request_id].iter().any(|s| {
                     s.trim().is_empty() || s.len() > 256 || s.chars().any(char::is_control)
@@ -144,8 +138,8 @@ impl Store {
             tx.execute("INSERT INTO messages(id) VALUES (?)", [id.0.as_bytes()])?;
             tx.execute(
                 "INSERT INTO outbox(
-                 message_id,scope,caller,request_id,recipient,body,observed_ms,status)
-                VALUES (?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),'pending')",
+                 message_id,scope,caller,request_id,recipient,body,observed_ms,status,revision)
+                VALUES (?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),'pending',(SELECT revision FROM selection))",
                 params![
                     id.0.as_bytes(),
                     scope_key(request.scope),
@@ -175,7 +169,8 @@ impl Store {
             require_route(tx, scope)?;
             let claimed = tx.execute(
                 "UPDATE outbox SET status='submitting'
-                WHERE message_id=? AND scope=? AND status='pending'",
+                WHERE message_id=? AND scope=? AND status='pending'
+                AND revision=(SELECT revision FROM selection)",
                 params![id.0.as_bytes(), scope_key(scope)],
             )? == 1;
             Ok((claimed, claimed.then_some(id)))
@@ -214,8 +209,11 @@ impl Store {
     ) -> Result<Receipt> {
         self.mutate_outbox(move |tx| {
             if tx.execute(
-                "UPDATE outbox SET status=? WHERE message_id=? AND status=?",
-                params![to, id.0.as_bytes(), from],
+                "UPDATE outbox SET status=? WHERE message_id=? AND status=?
+                AND scope=(SELECT scope FROM selection)
+                AND (? OR revision=(SELECT revision FROM selection))",
+                // Only explicit cancellation can act on an intent held across a switch.
+                params![to, id.0.as_bytes(), from, status == SendStatus::Cancelled],
             )? != 1
             {
                 return Err(Error::Conflict);

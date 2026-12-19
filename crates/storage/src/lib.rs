@@ -29,6 +29,7 @@ pub enum Error {
     Stopped,
     Invalid,
     WrongRoute,
+    Expired,
     Conflict,
 }
 
@@ -50,7 +51,7 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
 pub struct Store {
     jobs: mpsc::Sender<Job>,
-    events: broadcast::Sender<Change>,
+    events: broadcast::Sender<()>,
     stopped: oneshot::Receiver<()>,
 }
 
@@ -102,30 +103,71 @@ impl Store {
     pub async fn apply(&self, observation: Observation) -> Result<MessageId> {
         let events = self.events.clone();
         self.call(move |db| {
-            let (id, change) = records::apply(db, observation)?;
-            if let Some(change) = change {
-                let _ = events.send(change);
+            let (id, changed) = records::apply(db, observation)?;
+            if changed {
+                let _ = events.send(());
             }
             Ok(id)
         })
         .await
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Change> {
+    /// Wakeups carry no IDs. Recheck selection and sequence via next_change.
+    pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.events.subscribe()
     }
 
     pub async fn message(&self, id: MessageId) -> Result<Option<Message>> {
-        self.call(move |db| records::message(db, id)).await
+        self.call(move |db| {
+            if !db
+                .prepare(
+                    "SELECT 1 FROM external_messages JOIN selection USING(scope)
+                WHERE message_id=?",
+                )?
+                .exists([id.0.as_bytes()])?
+            {
+                return Ok(None);
+            }
+            records::message(db, id)
+        })
+        .await
     }
 
     pub async fn checkpoint(&self, scope: Scope) -> Result<Option<u64>> {
-        self.call(move |db| records::checkpoint(db, scope)).await
+        self.call(move |db| {
+            history::require_route(db, scope)?;
+            records::checkpoint(db, scope)
+        })
+        .await
     }
 
     /// Read the next committed change, including after restart or subscriber lag.
     pub async fn next_change(&self, after: i64) -> Result<Option<Change>> {
-        self.call(move |db| records::next_change(db, after)).await
+        self.call(move |db| {
+            if !db
+                .prepare(
+                    "SELECT 1 FROM selection
+                 WHERE ? BETWEEN replay_floor AND (SELECT IFNULL(MAX(sequence),0) FROM changes)",
+                )?
+                .exists([after])?
+            {
+                return Err(Error::Expired);
+            }
+            let change = records::next_change(db, after)?;
+            if let Some(event) = &change {
+                // Never skip a foreign event to find a later local one.
+                let visible = db.prepare(
+                    "SELECT 1 FROM external_messages JOIN selection USING(scope) WHERE message_id=?1
+                     UNION ALL
+                     SELECT 1 FROM outbox JOIN selection USING(scope) WHERE message_id=?1",
+                )?.exists([event.id.0.as_bytes()])?;
+                if !visible || after.checked_add(1) != Some(event.sequence) {
+                    return Err(Error::Expired);
+                }
+            }
+            Ok(change)
+        })
+        .await
     }
 
     pub async fn close(self) -> Result<()> {
