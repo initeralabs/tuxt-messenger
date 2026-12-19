@@ -41,6 +41,9 @@ struct Fake {
     status: Mutex<Status>,
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
+    wait_for_agent: AtomicBool,
+    agent_started: Notify,
+    candidate: Option<String>,
     submissions: AtomicUsize,
     attempts: AtomicUsize,
     uncertain: AtomicBool,
@@ -81,7 +84,26 @@ impl Phone for Fake {
     fn status(&self) -> Status {
         *self.status.lock().unwrap()
     }
+    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+        let mut candidates = vec![tuxt_bluetooth::Candidate {
+            locator: token(),
+            name: token(),
+            paired: true,
+        }];
+        if scan && let Some(locator) = self.candidate.clone() {
+            candidates.push(tuxt_bluetooth::Candidate {
+                locator,
+                name: token(),
+                paired: false,
+            });
+        }
+        Ok(candidates)
+    }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
+        if pair && self.wait_for_agent.load(Ordering::Acquire) {
+            self.agent_started.notify_one();
+            self.resume.notified().await;
+        }
         self.connects.fetch_add(1, Ordering::SeqCst);
         if self.refuse_connection.load(Ordering::Acquire) {
             return Err(Error::Offline);
@@ -807,4 +829,51 @@ async fn validation_compares_observed_ids_across_encrypted_restart() {
         service.shutdown().await.unwrap();
     }
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn desktop_disconnect_preserves_background_receive_and_rejects_stale_preferences() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut desktop, mut reader) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut desktop).await;
+    let revision = desktop.call(Method::Status).await.unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    let observation = incoming(&fake);
+    let sync = |revision, mode: &str| Method::Desktop {
+        revision,
+        focus: observation.evidence.sender.clone(),
+        mode: Some(mode.into()),
+    };
+    let saved = desktop.call(sync(revision, "off")).await.unwrap();
+    assert!(saved["mode"] == "off" && saved["activation"].is_null());
+    assert!(matches!(
+        desktop.call(sync(revision + 1, "full")).await,
+        Err(Error::Expired)
+    ));
+    drop(desktop);
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(Event::Observation {
+        live: true,
+        generation: 0,
+        observation,
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    server.service.receive(rx).await;
+    let snapshot = reader.call(Method::Conversations).await.unwrap();
+    assert!(snapshot["rows"][0]["status"] == "received");
+    let settings = reader
+        .call(Method::Desktop {
+            revision,
+            focus: None,
+            mode: None,
+        })
+        .await
+        .unwrap();
+    assert!(settings["mode"] == "off" && settings["activation"].is_null());
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
 }

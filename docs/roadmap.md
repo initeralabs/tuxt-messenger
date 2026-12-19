@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-**M3 is complete as a [limited-compatibility CLI preview](development/m3-preview.md).** M4 targets a GTK4 desktop client. The [hardware matrix](research/hardware.md) tracks validation beyond the single pairing tested so far.
+**M3 is complete as a [limited-compatibility CLI preview](development/m3-preview.md).** The [M4 Classic desktop client](development/m4.md) is in preview validation. The [hardware matrix](research/hardware.md) tracks validation beyond the single pairing tested so far.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Carry forward the incomplete inbox and missing phone-composed sends. Continue te
 
 ## M4 · Ship the Classic GUI preview
 
-Use [GTK4 with Rust bindings](decisions/toolkit-preview.md) and the shared client SDK. Build integrated onboarding, conversations, search, compose, settings and notification activation. Package `tuxt-gui` separately from the daemon and CLI.
+The [GTK4 application](development/m4.md) uses the shared SDK for onboarding, conversations, search, compose, settings and notification activation. The separate `tuxt-gui` package has passed disposable Arch staging. See the [existing-bond check](research/hardware.md#m4-classic-receive-only-check) and [remaining gates](development/m4.md#checkpoint-evidence-and-remaining-gates).
 
 **Exit when** a new user can pair and text without a terminal, returning users can open cached history offline, and the daemon keeps receiving after GUI exit. Test the two-minute onboarding target, keyboard-only use, narrow tiles and live light/dark Omarchy changes without losing drafts, selection or scroll position.
 

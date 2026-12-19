@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+[D-BUS Service]
+Name=org.tuxt.Messenger
+Exec=/usr/bin/tuxt-gui

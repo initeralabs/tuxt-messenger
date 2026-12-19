@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Collect cached third-party notices for the locked Arch CLI preview."""
+"""Collect cached third-party notices for the locked Arch preview."""
 import argparse
 import hashlib
 import json
@@ -10,7 +10,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
-BINARIES = {"tuxt": "tuxt-cli", "tuxtd": "tuxtd"}
+BINARIES = {"tuxt": "tuxt-cli", "tuxtd": "tuxtd", "tuxt-gui": "tuxt-gui"}
 PREFIXES = ("license", "licence", "notice", "copyright", "copying", "unlicense")
 
 
@@ -156,7 +156,7 @@ def test():
         first, second = Path(temp) / "first", Path(temp) / "second"
         inventory = generate(first)
         generate(second)
-        for name in ("tuxtd.txt", "tuxt.txt", "inventory.json"):
+        for name in ("tuxtd.txt", "tuxt.txt", "tuxt-gui.txt", "inventory.json"):
             assert (first / name).read_bytes() == (second / name).read_bytes()
         assert str(ROOT).encode() not in (first / "inventory.json").read_bytes()
         for binary, rows in inventory.items():
@@ -168,6 +168,9 @@ def test():
         assert b"sqlcipher/LICENSE" not in (first / "tuxt.txt").read_bytes()
         assert not any(row["review"] for row in inventory["tuxt"])
         assert not any(row["review"] for row in inventory["tuxtd"])
+        assert not any(row["review"] for row in inventory["tuxt-gui"])
+        for binary, rows in inventory.items():
+            assert any(row["package"].startswith("gtk4 ") for row in rows) == (binary == "tuxt-gui")
         for rows in inventory.values():
             assert not any(row["package"].startswith("bluesdp ") for row in rows)
         selected = {row["package"]: row for row in inventory["tuxtd"] if row["choice"]}

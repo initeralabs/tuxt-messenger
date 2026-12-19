@@ -1,0 +1,717 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+
+impl Live {
+    pub(super) fn controls(self: &Rc<Self>) {
+        if receive_only() {
+            let connect = button(
+                "Connect",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || {
+                        if let Some(rev) = ui.revision()
+                            && ui
+                                .data
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|v| v.status["validation"].is_object())
+                        {
+                            ui.connect(rev, None);
+                        }
+                    }
+                ),
+            );
+            connect.connect_clicked(|b| b.set_sensitive(false));
+            self.top.append(&connect);
+            return;
+        }
+        let new = Button::from_icon_name("document-edit-symbolic");
+        name(&new, "New conversation");
+        new.set_tooltip_text(Some("New conversation"));
+        new.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| ui.new_message()
+        ));
+        self.top.append(&new);
+        let settings = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Phone and settings")
+            .build();
+        name(&settings, "Phone and settings");
+        let panel = column(12, 6);
+        let popup = gtk::Popover::new();
+        popup.set_child(Some(&panel));
+        settings.set_popover(Some(&popup));
+        self.top.append(&settings);
+        for (title, action) in [
+            ("Phones", Self::phones as fn(&Rc<Self>)),
+            ("Outbox", Self::outbox),
+            ("Refresh", Self::refresh),
+        ] {
+            panel.append(&button(
+                title,
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    #[weak]
+                    popup,
+                    move || {
+                        popup.popdown();
+                        action(&ui);
+                    }
+                ),
+            ));
+        }
+        panel.append(&label("Notification previews", "heading"));
+        let menu = crate::desktop::start(
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[upgrade_or]
+                None,
+                move || {
+                    let data = ui.data.borrow();
+                    let view = data.as_ref()?;
+                    view.selected()?;
+                    let active = ui.window.upgrade()?.is_active()
+                        && ui.detail.is_mapped()
+                        && ui.detail.first_child().is_some();
+                    let focus = if active {
+                        ui.target
+                            .borrow()
+                            .as_ref()
+                            .and_then(|t| t.recipient(&ui.rows.borrow()))
+                    } else {
+                        None
+                    };
+                    Some((view.revision(), focus))
+                }
+            ),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |revision, a| {
+                    if ui.current(revision) && tuxt_core::individual_address(&a) {
+                        ui.open(Target::Address(a));
+                    }
+                }
+            ),
+        );
+        panel.append(&menu);
+        for (title, verb) in [
+            ("Start at login", "enable"),
+            ("Disable login start", "disable"),
+        ] {
+            panel.append(&button(
+                title,
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    #[weak]
+                    popup,
+                    move || {
+                        popup.popdown();
+                        ui.service(verb);
+                    }
+                ),
+            ));
+        }
+    }
+
+    pub(super) fn current(&self, rev: i64) -> bool {
+        self.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.revision() == rev)
+    }
+    pub(super) fn close_dialog(&self) {
+        let old = self.dialog.take();
+        if let Some(window) = old {
+            window.close();
+        }
+    }
+    pub(super) fn panel(&self, title: &str) -> Box {
+        self.close_dialog();
+        let content = column(16, 10);
+        let window = gtk::Window::builder()
+            .title(title)
+            .modal(true)
+            .default_width(410)
+            .default_height(440)
+            .child(&scroll(&content))
+            .destroy_with_parent(true)
+            .build();
+        window.set_transient_for(self.window.upgrade().as_ref());
+        self.dialog.replace(Some(window.clone()));
+        window.present();
+        content
+    }
+
+    pub(super) fn unavailable(self: &Rc<Self>, error: Error) {
+        let locked = error == Error::Locked;
+        self.status.set_text(if locked {
+            "History locked"
+        } else {
+            "Service unavailable"
+        });
+        self.list.append(&wrapped(session::explain(error), "body"));
+        if locked {
+            for (title, create) in [
+                ("Unlock history", false),
+                ("Set up encrypted history", true),
+            ] {
+                self.list.append(&button(
+                    title,
+                    glib::clone!(
+                        #[weak(rename_to=ui)]
+                        self,
+                        move || {
+                            ui.action(
+                                None,
+                                if create {
+                                    Method::Setup
+                                } else {
+                                    Method::Unlock
+                                },
+                                "Opening encrypted history…",
+                            );
+                        }
+                    ),
+                ));
+            }
+        } else if !receive_only() {
+            self.list.append(&wrapped(
+                "Starting the service can resume previously authorized queued messages.",
+                "caption",
+            ));
+            self.list.append(&button(
+                "Start user service",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.service("start")
+                ),
+            ));
+        }
+        self.list.append(&button(
+            "Refresh",
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move || ui.refresh()
+            ),
+        ));
+        self.welcome();
+    }
+
+    fn service(self: &Rc<Self>, verb: &'static str) {
+        if self.busy.replace(true) {
+            return;
+        }
+        self.tell("Updating user service…");
+        session::run(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    std::process::Command::new("systemctl")
+                        .args(["--user", verb, "tuxtd.service"])
+                        .output()
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .filter(|r| r.status.success())
+                .ok_or(Error::Unavailable)?;
+                if verb == "start" {
+                    for _ in 0..30 {
+                        if session::call(None, Method::Status).await.is_ok() {
+                            return Ok(());
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                    return Err(Error::Unavailable);
+                }
+                Ok(())
+            },
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |result| {
+                    ui.busy.set(false);
+                    ui.tell(if result.is_ok() {
+                        "User service updated."
+                    } else {
+                        "Unable to update the user service. Check the daemon installation."
+                    });
+                    ui.refresh();
+                }
+            ),
+        );
+    }
+
+    pub(super) fn welcome(&self) {
+        clear(&self.detail);
+        let box_ = column(30, 12);
+        box_.set_valign(gtk::Align::Center);
+        box_.set_vexpand(true);
+        box_.append(&label("Tuxt Messenger", "title-1"));
+        let message = match self.data.borrow().as_ref() {
+            None => {
+                "Start the local service and unlock your encrypted history. New here? Set up history using your desktop keyring."
+            }
+            Some(v) if v.selected().is_none() => {
+                "Choose a phone. Turn on Bluetooth and keep your phone unlocked for pairing. Allow message notifications on the phone. Contact sharing is optional."
+            }
+            _ if receive_only() => {
+                "Click Connect once to retrieve your inbox. No pairing or submission is permitted."
+            }
+            _ => "Choose a conversation or start a new one. History stays on this computer.",
+        };
+        box_.append(&wrapped(message, "body"));
+        self.detail.append(&box_);
+    }
+
+    pub(super) fn update_status(self: &Rc<Self>) {
+        let data = self.data.borrow();
+        let Some(view) = data.as_ref() else { return };
+        let s = &view.status;
+        let Some(id) = view.selected() else {
+            self.status.set_text("No phone selected");
+            self.list.append(&button(
+                "Choose phone",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.phones()
+                ),
+            ));
+            return;
+        };
+        for class in ["error", "connected"] {
+            self.status.remove_css_class(class);
+        }
+        let state = if s["permission_required"] == true {
+            self.status.add_css_class("error");
+            "Permission required"
+        } else if s["paused"] == true {
+            "Paused"
+        } else if s["map"] == true {
+            self.status.add_css_class("connected");
+            "Connected"
+        } else {
+            "Offline"
+        };
+        let previous = self.status.text();
+        self.status.set_text(&format!(
+            "Phone …{} · {state}{}",
+            suffix(id),
+            if s["gap"] == true {
+                " · History may be incomplete"
+            } else {
+                ""
+            }
+        ));
+        if previous != self.status.text() {
+            self.status
+                .announce(state, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    fn revision(&self) -> Option<i64> {
+        self.data.borrow().as_ref().map(Snapshot::revision)
+    }
+
+    pub(super) fn action(self: &Rc<Self>, revision: Option<i64>, method: Method, prompt: &str) {
+        if self.busy.replace(true) {
+            return;
+        }
+        self.close_dialog();
+        self.tell(prompt);
+        session::run(
+            session::call(revision, method),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |reply| {
+                    ui.busy.set(false);
+                    ui.tell(match reply {
+                        Ok(_) => "Updated.",
+                        Err(e) => session::explain(e),
+                    });
+                    ui.refresh();
+                }
+            ),
+        );
+    }
+
+    fn phones(self: &Rc<Self>) {
+        if !self.ready_to_switch() {
+            return;
+        }
+        let data = self.data.borrow();
+        let Some(view) = data.as_ref() else {
+            self.tell("Unlock history first.");
+            return;
+        };
+        let rev = view.revision();
+        let panel = self.panel("Phones");
+        if view.selected().is_some() {
+            panel.append(&wrapped("Pausing stops recovery. Review the outbox before resuming. Switching phones leaves the new selection paused.","body"));
+            for (text, method) in [
+                ("Pause", Method::Disconnect),
+                (
+                    "Refresh shared contacts",
+                    Method::Contacts { refresh: true },
+                ),
+            ] {
+                let method = RefCell::new(Some(method));
+                panel.append(&button(
+                    text,
+                    glib::clone!(
+                        #[weak(rename_to=ui)]
+                        self,
+                        move || {
+                            if let Some(method) = method.take() {
+                                ui.action(Some(rev), method, "Updating phone…");
+                            }
+                        }
+                    ),
+                ));
+            }
+            panel.append(&button(
+                "Review outbox and resume…",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.outbox()
+                ),
+            ));
+        }
+        for device in &view.devices {
+            let Some(id) = device["device_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let selected = device["selected"] == true;
+            let b = button(
+                &format!(
+                    "{} phone …{}",
+                    if selected { "Selected" } else { "Select" },
+                    suffix(&id)
+                ),
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || {
+                        ui.action(
+                            Some(rev),
+                            Method::SelectDevice {
+                                revision: rev,
+                                device_id: id.clone(),
+                            },
+                            "Switching phone…",
+                        );
+                    }
+                ),
+            );
+            b.set_sensitive(!selected);
+            panel.append(&b);
+        }
+        panel.append(&wrapped("Keep the phone discoverable. Confirm matching codes using your desktop pairing agent. Enable message notifications on the phone.","body"));
+        for (title, scan) in [("Show paired phones", false), ("Scan nearby", true)] {
+            panel.append(&button(
+                title,
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || ui.discover(rev, scan)
+                ),
+            ));
+        }
+    }
+
+    fn discover(self: &Rc<Self>, revision: i64, scan: bool) {
+        let results = self.panel("Choose a phone");
+        results.append(&label("Looking for phones…", "heading"));
+        session::run(
+            session::call(Some(revision), Method::Discover { scan }),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[weak]
+                results,
+                move |response| {
+                    if !ui.current(revision) {
+                        return;
+                    }
+                    clear(&results);
+                    let v = match response {
+                        Ok(v) => v,
+                        Err(e) => {
+                            results.append(&wrapped(session::explain(e), "body"));
+                            return;
+                        }
+                    };
+                    results.append(&wrapped(
+                        "Verify the phone and address. A replacement or lost bond may have a different owner. Selecting saves the phone before pairing.",
+                        "body",
+                    ));
+                    if let Ok(devices) = session::array(&v, "devices") {
+                        for device in devices {
+                            let Some(locator) = device["locator"].as_str().map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            let title = format!(
+                                "{} · {}\n{}",
+                                locator,
+                                if device["paired"] == true {
+                                    "Paired"
+                                } else {
+                                    "New"
+                                },
+                                device["name"]
+                                    .as_str()
+                                    .unwrap_or("Phone")
+                                    .chars()
+                                    .filter(|c| !c.is_control())
+                                    .take(32)
+                                    .collect::<String>()
+                            );
+                            let saved = device["device_id"].as_str().map(str::to_owned);
+                            let selected = ui.data.borrow().as_ref().and_then(Snapshot::selected)
+                                == saved.as_deref()
+                                && saved.is_some();
+                            let b = button(
+                                &title,
+                                glib::clone!(
+                                    #[weak]
+                                    ui,
+                                    move || {
+                                        if selected {
+                                            ui.review(Some(locator.clone()), 100);
+                                        } else {
+                                            ui.save_phone(revision, locator.clone());
+                                        }
+                                    }
+                                ),
+                            );
+                            results.append(&b);
+                        }
+                        if devices.is_empty() {
+                            results.append(&wrapped(
+                                "No phones found. Check Bluetooth and try again.",
+                                "body",
+                            ));
+                        }
+                    }
+                }
+            ),
+        );
+    }
+
+    fn save_phone(self: &Rc<Self>, revision: i64, locator: String) {
+        if self.busy.replace(true) {
+            return;
+        }
+        self.close_dialog();
+        self.generation.set(self.generation.get() + 1);
+        self.tell("Saving phone…");
+        session::run(
+            async move {
+                let saved = session::call(
+                    Some(revision),
+                    Method::SaveDevice {
+                        locator: locator.clone(),
+                    },
+                )
+                .await?;
+                let device_id = saved["device_id"]
+                    .as_str()
+                    .ok_or(Error::Invalid)?
+                    .to_string();
+                let selected = session::call(
+                    Some(revision),
+                    Method::SelectDevice {
+                        device_id,
+                        revision,
+                    },
+                )
+                .await?;
+                Ok((
+                    selected["revision"].as_i64().ok_or(Error::Invalid)?,
+                    locator,
+                ))
+            },
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |r| {
+                    ui.busy.set(false);
+                    match r {
+                        Ok((rev, locator)) => {
+                            ui.reset();
+                            ui.tell("Phone selected. Review before connecting.");
+                            ui.refresh();
+                            ui.review_revision(rev, Some(locator), 100);
+                        }
+                        Err(e) => {
+                            ui.tell(session::explain(e));
+                            ui.refresh();
+                        }
+                    }
+                }
+            ),
+        );
+    }
+
+    pub(super) fn outbox(self: &Rc<Self>) {
+        self.review(None, 100);
+    }
+    fn review(self: &Rc<Self>, locator: Option<String>, limit: usize) {
+        if let Some(rev) = self.revision() {
+            self.review_revision(rev, locator, limit);
+        }
+    }
+    fn review_revision(self: &Rc<Self>, revision: i64, locator: Option<String>, limit: usize) {
+        let panel = self.panel("Outbox and connection");
+        panel.append(&label("Checking queue…", "heading"));
+        session::run(
+            session::outbox(revision, limit),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[weak]
+                panel,
+                move |result| {
+                    clear(&panel);
+                    let (rows, more) = match result {
+                        Ok(v) => v,
+                        Err(e) => {
+                            panel.append(&wrapped(session::explain(e), "body"));
+                            return;
+                        }
+                    };
+                    if rows.is_empty() {
+                        panel.append(&label("No outstanding submissions", "heading"));
+                    }
+                    for row in rows {
+                        panel.append(&wrapped(
+                            &format!(
+                                "{} · {}\n{}",
+                                row["address"].as_str().unwrap_or("Unknown"),
+                                state(&row),
+                                row["text"].as_str().unwrap_or("Content omitted")
+                            ),
+                            "body",
+                        ));
+                        if row["status"] == "queued"
+                            && let Some(id) = row["message_id"].as_str().map(str::to_owned)
+                        {
+                            panel.append(&button(
+                                "Cancel queued message",
+                                glib::clone!(
+                                    #[weak]
+                                    ui,
+                                    move || ui.action(
+                                        Some(revision),
+                                        Method::Cancel {
+                                            message_id: id.clone()
+                                        },
+                                        "Checking cancellation…"
+                                    )
+                                ),
+                            ));
+                        }
+                    }
+                    if more {
+                        panel.append(&button(
+                            "Review more",
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move || ui.review_revision(revision, locator.clone(), limit + 100)
+                            ),
+                        ));
+                    } else {
+                        panel.append(&wrapped("Connecting can immediately dispatch authorized queued messages. Held items stay paused. Check unknown outcomes on the phone before any new submission.","body"));
+                        panel.append(&button(
+                            if locator.is_some() {
+                                "Pair or reuse and connect"
+                            } else {
+                                "Resume selected phone"
+                            },
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move || ui.connect(revision, locator.clone())
+                            ),
+                        ));
+                    }
+                }
+            ),
+        );
+    }
+
+    fn connect(self: &Rc<Self>, revision: i64, locator: Option<String>) {
+        if self.busy.replace(true) {
+            return;
+        }
+        let panel = self.panel("Connecting");
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        panel.append(&spinner);
+        panel.append(&wrapped(if receive_only(){"Reading the paired phone’s inbox. No pairing or submission is permitted."}else{"Confirm pairing on both devices if prompted. If pairing fails, use Scan nearby again. Allow message access and check notification permissions."},"heading"));
+        let method = if let Some(locator) = locator {
+            panel.append(&button(
+                "Cancel pairing",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || {
+                        session::run(
+                            session::call(Some(revision), Method::CancelPair { revision }),
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move |r| {
+                                    ui.tell(if r.is_ok() {
+                                        "Cancellation requested."
+                                    } else {
+                                        "Pairing could not be cancelled."
+                                    });
+                                }
+                            ),
+                        );
+                    }
+                ),
+            ));
+            Method::Pair { locator }
+        } else {
+            Method::Connect
+        };
+        session::run(
+            session::call(Some(revision), method),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |r| {
+                    ui.busy.set(false);
+                    ui.close_dialog();
+                    ui.tell(match r {
+                        Ok(_) if receive_only() => {
+                            "Connected · Receive only. Close this window when finished."
+                        }
+                        Ok(_) => "Connected.",
+                        Err(e) => session::explain(e),
+                    });
+                    ui.refresh();
+                }
+            ),
+        );
+    }
+}
+
+fn suffix(id: &str) -> &str {
+    id.get(id.len().saturating_sub(8)..).unwrap_or(id)
+}

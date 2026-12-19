@@ -1,0 +1,16 @@
+[package]
+name = "tuxt-gui"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+tuxt-theme = { path = "../../crates/theme" }
+gtk4 = { version = "0.11.5", features = ["v4_14"] }
+tuxt-client = { path = "../../crates/client" }
+tuxt-core = { path = "../../crates/core" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt","net","time","sync","macros"] }
+uuid = { version = "1", features = ["v7"] }
+futures-channel = "0.3"

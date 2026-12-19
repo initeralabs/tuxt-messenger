@@ -26,13 +26,18 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> io::Result<()> {
+    let gui_check = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--validation-gui");
     let physical = std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--validation-physical");
     let (validation, reopen, recover_once) =
         match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
             [] => (false, false, false),
-            [flag] if physical || flag == "--validation-receive-only" => (true, false, false),
+            [flag] if gui_check || physical || flag == "--validation-receive-only" => {
+                (true, false, false)
+            }
             [flag] if flag == "--validation-reopen" => (true, true, false),
             [flag] if flag == "--validation-recover-once" => (true, true, true),
             _ => return Err(io::ErrorKind::PermissionDenied.into()),
@@ -62,6 +67,8 @@ async fn run() -> io::Result<()> {
     let cli = std::env::current_exe()?.with_file_name("tuxt");
     let policy = Arc::new(if recover_once {
         server::Policy::recovery_validation(cli)
+    } else if gui_check {
+        server::Policy::gui_validation(cli)
     } else if validation {
         server::Policy::validation(cli)
     } else {

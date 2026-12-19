@@ -1,22 +1,23 @@
 # SPDX-License-Identifier: MPL-2.0
 # Local preview, run makepkg from packaging/arch in the reviewed checkout.
 pkgbase=tuxt-messenger
-pkgname=(tuxt-daemon tuxt-cli)
+pkgname=(tuxt-daemon tuxt-cli tuxt-gui)
 pkgver=0.1.0
-pkgrel=3
+pkgrel=4
 arch=(x86_64)
 # GCC LTO objects in bundled SQLCipher cannot be linked by rust-lld.
 # Release binaries have no DWARF. The preview ships no manual pages.
 options=(!lto !debug !zipman)
 url='https://github.com/initeralabs/tuxt-messenger'
 license=(MPL-2.0)
-makedepends=(cargo dbus openssl python)
+makedepends=(cargo dbus openssl python "gtk4>=4.14")
 
 build() {
     cd "$startdir/../.."
     # Match each binary's attribution graph without unifying shared features.
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxtd
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-cli
+    cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-gui
     CARGO_TARGET_DIR="$srcdir/target" python3 -I -B tests/attribution.py --strict --output "$srcdir/notices"
 }
 
@@ -40,4 +41,16 @@ package_tuxt-cli() {
     install -Dm755 "$startdir/tuxt-setup" "$pkgdir/usr/bin/tuxt-setup"
     install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-cli/LICENSE"
     install -Dm644 "$srcdir/notices/tuxt.txt" "$pkgdir/usr/share/licenses/tuxt-cli/THIRD-PARTY.txt"
+}
+
+package_tuxt-gui() {
+    pkgdesc='Tuxt Messenger Classic desktop client'
+    depends=(glibc gcc-libs glib2 "gtk4>=4.14" pango "tuxt-daemon=$pkgver-$pkgrel")
+    local desktop="$startdir/../desktop/org.tuxt.Messenger"
+    install -Dm755 "$srcdir/target/release/tuxt-gui" "$pkgdir/usr/bin/tuxt-gui"
+    install -Dm644 "$desktop.desktop" -t "$pkgdir/usr/share/applications"
+    install -Dm644 "$desktop.service" -t "$pkgdir/usr/share/dbus-1/services"
+    install -Dm644 "$desktop.svg" -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-gui/LICENSE"
+    install -Dm644 "$srcdir/notices/tuxt-gui.txt" "$pkgdir/usr/share/licenses/tuxt-gui/THIRD-PARTY.txt"
 }

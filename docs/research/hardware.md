@@ -4,6 +4,25 @@
 
 **[M0 passed](m0.md) on one setup.** SMS and email-addressed iMessage passed reconnect. RCS passed an individual exchange with delayed retrieval. See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
 
+## M4 Classic receive-only check
+
+On 2026-12-19 the M4 working tree based on the M3 merge passed one
+authorized receive-only session using [the disposable runner](../../tools/m4-receive.bash).
+The existing paired phone was initially disconnected. After the operator
+reconnected it, the passive gate passed. The operator explicitly connected
+from the private GTK window. MAP and MNS became active and the daemon
+reported no gap in its scan window. The operator confirmed the conversation
+list, opening a thread and narrow Back navigation. Both profiles remained
+active immediately after the GUI exited. The runner paused the session,
+verified that the observed inbound identities matched the disposable store
+and removed it. No pairing, queue admission, reply or submission was attempted.
+
+This checks one existing bond with automatic recovery disabled. No new
+message after exit was required. A separate test phone was unavailable for
+timed first pairing. Later keyboard and presentation changes received
+isolated tests only. See [M4 evidence](../development/m4.md#checkpoint-evidence-and-remaining-gates)
+for the separate software checks.
+
 ## M3 CLI preview compatibility summary
 
 These results apply to one existing Linux and stock iPhone pairing on

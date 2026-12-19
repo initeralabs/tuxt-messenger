@@ -55,8 +55,19 @@ pub enum Method {
     Unlock,
     #[serde(rename = "system.status")]
     Status,
+    /// Renew one session's foreground claim and consume a scoped desktop activation.
+    #[serde(rename = "desktop.sync")]
+    Desktop {
+        revision: i64,
+        focus: Option<String>,
+        mode: Option<String>,
+    },
     #[serde(rename = "devices.list")]
     Devices,
+    #[serde(rename = "devices.discover")]
+    Discover { scan: bool },
+    #[serde(rename = "devices.cancel_pair")]
+    CancelPair { revision: i64 },
     #[serde(rename = "devices.save")]
     SaveDevice { locator: String },
     #[serde(rename = "devices.select")]
@@ -71,6 +82,15 @@ pub enum Method {
     Contacts { refresh: bool },
     #[serde(rename = "conversations.list")]
     Conversations,
+    #[serde(rename = "messages.history")]
+    History {
+        revision: i64,
+        address: Option<String>,
+        offset: i64,
+        sequence: Option<i64>,
+    },
+    #[serde(rename = "drafts.list")]
+    Drafts { revision: i64 },
     #[serde(rename = "messages.list")]
     Messages { address: Option<String> },
     #[serde(rename = "messages.search")]
@@ -308,17 +328,17 @@ async fn read_receipt(
 // Deserialize page and row objects before converting to Value, which
 // otherwise silently keeps only the last occurrence of each JSON key.
 #[derive(Serialize, Deserialize)]
-struct OutboxPage {
+struct SnapshotPage {
     revision: i64,
     sequence: i64,
     truncated: bool,
-    rows: Vec<OutboxRow>,
+    rows: Vec<SnapshotRow>,
     #[serde(flatten, deserialize_with = "unique_fields")]
     extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct OutboxRow {
+struct SnapshotRow {
     message_id: String,
     status: String,
     held: bool,
@@ -379,12 +399,57 @@ async fn read_watch(stream: &mut (impl AsyncRead + Unpin)) -> Result<Response, E
     }
 }
 
-async fn read_outbox(
+enum PageKind {
+    Outbox,
+    History(Option<String>),
+}
+
+impl PageKind {
+    fn accepts(&self, row: &SnapshotRow) -> bool {
+        let status = row.status.as_str();
+        let active = matches!(status, "pending" | "queued" | "submitting" | "unknown");
+        let Self::History(expected) = self else {
+            return active;
+        };
+        let content = &row.content;
+        let Some(ambiguous) = content.get("ambiguous").and_then(Value::as_bool) else {
+            return false;
+        };
+        let Some(group) = content.get("suspected_group").and_then(Value::as_bool) else {
+            return false;
+        };
+        if content.get("read_only").and_then(Value::as_bool) != Some(ambiguous || group)
+            || (status == "ambiguous") != ambiguous
+            || !(active
+                || matches!(
+                    status,
+                    "accepted" | "failed" | "cancelled" | "received" | "ambiguous"
+                ))
+        {
+            return false;
+        }
+        if expected.is_some() && (ambiguous || group) {
+            return false;
+        }
+        let address = content.get("address");
+        if content.get("content_omitted") == Some(&Value::Bool(true)) {
+            return address == Some(&Value::Null) && content.get("text") == Some(&Value::Null);
+        }
+        content.get("text").is_some_and(Value::is_string)
+            && (ambiguous
+                || address.and_then(Value::as_str).is_some_and(|a| {
+                    !a.trim().is_empty() && expected.as_deref().is_none_or(|target| target == a)
+                }))
+    }
+}
+
+async fn read_page(
     stream: &mut (impl AsyncRead + Unpin),
     revision: i64,
     sequence: Option<i64>,
+    kind: PageKind,
 ) -> Result<Response, Error> {
-    match read::<Response<OutboxPage>>(stream).await? {
+    match read::<Response<SnapshotPage>>(stream).await? {
         Response::Success {
             jsonrpc,
             id,
@@ -404,10 +469,7 @@ async fn read_outbox(
                 let id = uuid::Uuid::parse_str(&row.message_id).map_err(|_| Error::Invalid)?;
                 if id.is_nil()
                     || !seen.insert(id)
-                    || !matches!(
-                        row.status.as_str(),
-                        "pending" | "queued" | "submitting" | "unknown"
-                    )
+                    || !kind.accepts(row)
                     || (row.held && row.status != "queued")
                 {
                     return Err(Error::Invalid);
@@ -571,10 +633,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             _ => None,
         };
         let sending = matches!(receipt, Some(ReceiptKind::Immediate | ReceiptKind::Delayed));
-        let outbox = match method {
+        let page = match method {
             Method::Outbox {
                 revision, sequence, ..
-            } => Some((revision, sequence)),
+            } => Some((revision, sequence, PageKind::Outbox)),
+            Method::History {
+                revision,
+                sequence,
+                ref address,
+                ..
+            } => Some((revision, sequence, PageKind::History(address.clone()))),
             _ => None,
         };
         let cursor = match method {
@@ -595,8 +663,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             .await?;
             if let Some(kind) = receipt {
                 read_receipt(&mut stream, kind).await
-            } else if let Some((revision, sequence)) = outbox {
-                read_outbox(&mut stream, revision, sequence).await
+            } else if let Some((revision, sequence, kind)) = page {
+                read_page(&mut stream, revision, sequence, kind).await
             } else if cursor.is_some() {
                 read_watch(&mut stream).await
             } else {
@@ -929,6 +997,52 @@ mod tests {
                 assert_eq!(client.call(Method::Status).await, Err(Error::Io));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn direct_history_rejects_wrong_thread_or_unsafe_rows() {
+        let target = uuid::Uuid::from_u128(2).to_string();
+        for (address, ambiguous, group, ok) in [
+            (target.clone(), false, false, true),
+            (target.clone(), true, false, false),
+            (target.clone(), false, true, false),
+            (uuid::Uuid::from_u128(3).to_string(), false, false, false),
+        ] {
+            let (local, mut server) = tokio::io::duplex(1024);
+            let mut client = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let row = json!({"message_id":uuid::Uuid::from_u128(1).to_string(),"status":if ambiguous{"ambiguous"}else{"received"},"held":false,"address":address,"text":target,"ambiguous":ambiguous,"suspected_group":group,"read_only":ambiguous||group});
+            let page = json!({"revision":1,"sequence":3,"rows":[row],"truncated":false});
+            write_response(&mut server, 1, Ok(page.clone()))
+                .await
+                .unwrap();
+            let result = client
+                .call(Method::History {
+                    revision: 1,
+                    address: Some(target.clone()),
+                    offset: 0,
+                    sequence: None,
+                })
+                .await;
+            if ok {
+                assert!(result == Ok(page));
+            } else {
+                assert!(matches!(result, Err(Error::Invalid)));
+            }
+        }
+    }
+
+    #[test]
+    fn omitted_history_content_requires_a_marker() {
+        let mut row=SnapshotRow {message_id:uuid::Uuid::from_u128(1).to_string(),status:"received".into(),held:false,
+            content:json!({"text":null,"address":null,"ambiguous":false,"read_only":false,"suspected_group":false}).as_object().unwrap().clone()};
+        let kind = PageKind::History(Some(uuid::Uuid::from_u128(2).to_string()));
+        assert!(!kind.accepts(&row));
+        row.content
+            .insert("content_omitted".into(), Value::Bool(true));
+        assert!(kind.accepts(&row));
     }
 
     #[tokio::test]

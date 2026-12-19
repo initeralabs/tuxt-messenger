@@ -168,7 +168,15 @@ enum Filter {
     Search(String),
     Conversations,
     Address(String),
-    Outbox { offset: i64, sequence: Option<i64> },
+    Page {
+        address: Option<String>,
+        offset: i64,
+        sequence: Option<i64>,
+    },
+    Outbox {
+        offset: i64,
+        sequence: Option<i64>,
+    },
 }
 
 impl Store {
@@ -344,6 +352,30 @@ impl Store {
         self.read_history(scope, Filter::Conversations, limit).await
     }
 
+    /// Pin offset pages to one selected route and commit sequence.
+    pub async fn history_page(
+        &self,
+        scope: Scope,
+        address: Option<String>,
+        offset: i64,
+        sequence: Option<i64>,
+        limit: u16,
+    ) -> Result<Snapshot> {
+        if offset < 0 || (offset > 0 && sequence.is_none()) {
+            return Err(Error::Invalid);
+        }
+        self.read_history(
+            scope,
+            Filter::Page {
+                address,
+                offset,
+                sequence,
+            },
+            limit,
+        )
+        .await
+    }
+
     /// Review actionable and uncertain rows even when buried by newer history.
     /// Pagination must restart if a commit could have shifted the offsets.
     pub async fn outbox(
@@ -369,7 +401,20 @@ impl Store {
             require_route(&tx, scope)?;
             let sequence = high_water(&tx)?;
             // Never collapse uncertain rows into a direct conversation.
+            let mut page_offset = 0;
             let (query, address, group, outbox_offset) = match filter {
+                Filter::Page {
+                    address,
+                    offset,
+                    sequence: expected,
+                } => {
+                    if expected.is_some_and(|at| at != sequence) {
+                        return Err(Error::Expired);
+                    }
+                    page_offset = offset;
+                    let group = address.is_none();
+                    (String::new(), address, group, None)
+                }
                 Filter::Conversations => (String::new(), None, true, None),
                 Filter::Address(addr) => (String::new(), Some(addr), false, None),
                 Filter::Search(query) => (query, None, false, None),
@@ -392,7 +437,8 @@ impl Store {
                         address,
                         query,
                         limit,
-                        outbox_offset
+                        outbox_offset,
+                        page_offset
                     ],
                     |r| {
                         Ok(Row {

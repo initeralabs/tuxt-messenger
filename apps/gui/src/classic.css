@@ -1,0 +1,11 @@
+.tuxt .sidebar, .tuxt .incoming { background-color: alpha(currentColor, .06); }
+.tuxt .bubble { padding: 10px 14px; border-radius: 16px; }
+.tuxt .outgoing { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+.tuxt .thread { border-radius: 10px; padding: 10px; }
+.tuxt .active { background-color: alpha(currentColor, .11); box-shadow: inset 3px 0 currentColor; }
+.tuxt .composer { border: 1px solid alpha(currentColor, .3); border-radius: 12px; }
+.tuxt .composer:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
+.tuxt .avatar { min-width: 36px; min-height: 36px; border-radius: 50%; background-color: alpha(currentColor, .1); font-weight: bold; }
+.compact .tuxt .thread { padding: 5px; }
+.compact .tuxt .bubble { padding: 5px 9px; }
+.tuxt .badge { border-radius: 12px; padding: 3px 6px; background-color: alpha(currentColor,.14); font-weight: bold; }

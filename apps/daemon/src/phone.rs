@@ -8,6 +8,9 @@ use tuxt_storage::{Contact, Route, SendRequest};
 #[async_trait]
 pub trait Phone: Send + Sync {
     fn status(&self) -> Status;
+    async fn discover(&self, _scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+        Err(Error::Unavailable)
+    }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error>;
     async fn recover(&self, route: &Route) -> Result<(), Error>;
     async fn disconnect(&self) -> Result<(), Error>;
@@ -17,6 +20,12 @@ pub trait Phone: Send + Sync {
 
 #[async_trait]
 impl Phone for Provider {
+    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+        tuxt_bluetooth::candidates(scan)
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+
     fn status(&self) -> Status {
         self.status()
     }

@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+futures-lite = { version = "2", default-features = false }
 tuxt-bluetooth = { path = "../../crates/providers/bluetooth" }
 tuxt-client = { path = "../../crates/client" }
 async-trait = "0.1"

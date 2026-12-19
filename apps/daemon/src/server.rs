@@ -31,6 +31,7 @@ pub struct Policy {
     grants: AtomicU8,
     validation_connect_used: Option<AtomicBool>,
     recovery_only: bool,
+    gui_check: bool,
 }
 
 impl Policy {
@@ -40,6 +41,7 @@ impl Policy {
             integration: None,
             validation_connect_used: None,
             recovery_only: false,
+            gui_check: false,
             grants: AtomicU8::new(STATUS | READ | SEND | ADMIN | WATCH),
         }
     }
@@ -51,6 +53,15 @@ impl Policy {
             grants: AtomicU8::new(STATUS | READ | ADMIN),
             validation_connect_used: Some(AtomicBool::new(false)),
             recovery_only: false,
+            gui_check: false,
+        }
+    }
+
+    pub fn gui_validation(cli: PathBuf) -> Self {
+        Self {
+            gui_check: true,
+            grants: AtomicU8::new(STATUS | READ | ADMIN | WATCH),
+            ..Self::validation(cli)
         }
     }
 
@@ -66,6 +77,18 @@ impl Policy {
         let Some(used) = &self.validation_connect_used else {
             return true;
         };
+        if self.gui_check
+            && matches!(
+                method,
+                Method::History { .. }
+                    | Method::WatchScoped { .. }
+                    | Method::Contacts { refresh: false }
+                    | Method::Drafts { .. }
+                    | Method::Search { .. }
+            )
+        {
+            return true;
+        }
         if self.recovery_only {
             return matches!(
                 method,
@@ -109,7 +132,7 @@ impl Policy {
         self.grants.load(Ordering::Acquire) & SEND != 0
     }
 
-    fn permits(&self, stream: &UnixStream, right: u8) -> bool {
+    fn permits(&self, stream: &UnixStream, right: u8, scoped: bool) -> bool {
         if self.grants.load(Ordering::Acquire) & right != right {
             return false;
         }
@@ -130,29 +153,54 @@ impl Policy {
         {
             return true;
         }
-        let Ok(cli) = self.cli.symlink_metadata() else {
-            return false;
-        };
-        cli.is_file()
-            && (cli.uid() == 0 || cli.uid() == cred.uid())
-            && cli.mode() & 0o022 == 0
-            && cli.dev() == peer.dev()
-            && cli.ino() == peer.ino()
+        self.sibling(&peer, cred.uid(), right, scoped)
     }
+
+    fn sibling(&self, peer: &fs::Metadata, uid: u32, right: u8, scoped: bool) -> bool {
+        let matches = |path: &std::path::Path| {
+            path.symlink_metadata().is_ok_and(|file| {
+                file.is_file()
+                    && (file.uid() == 0 || file.uid() == uid)
+                    && file.mode() & 0o022 == 0
+                    && file.dev() == peer.dev()
+                    && file.ino() == peer.ino()
+            })
+        };
+        matches(&self.cli)
+            || ((self.validation_connect_used.is_none() || self.gui_check)
+                && scoped
+                && right & !(STATUS | READ | WATCH | ADMIN | SEND) == 0
+                && matches(&self.cli.with_file_name("tuxt-gui")))
+    }
+}
+
+// Only the CLI needs compatibility with the original unscoped methods.
+// The GUI always negotiates v2 and pins submissions and watches to selection.
+fn gui_method(method: &Method) -> bool {
+    !matches!(
+        method,
+        Method::Send { .. } | Method::Watch { .. } | Method::Hello { version: 1 }
+    )
 }
 
 fn required(method: &Method) -> u8 {
     match method {
+        Method::Desktop { .. } => READ | ADMIN,
         Method::Hello { .. } | Method::Status => STATUS,
-        Method::Outbox { .. } | Method::Receipt { .. } | Method::Draft { .. } | Method::Devices => {
-            ADMIN | READ
-        }
-        Method::Messages { .. }
+        Method::Drafts { .. }
+        | Method::Outbox { .. }
+        | Method::Receipt { .. }
+        | Method::Draft { .. }
+        | Method::Devices => ADMIN | READ,
+        Method::History { .. }
+        | Method::Messages { .. }
         | Method::Conversations
         | Method::Search { .. }
         | Method::Contacts { refresh: false } => READ,
         Method::Contacts { refresh: true } => ADMIN | READ,
-        Method::Setup
+        Method::Discover { .. }
+        | Method::CancelPair { .. }
+        | Method::Setup
         | Method::SaveDevice { .. }
         | Method::SelectDevice { .. }
         | Method::Unlock
@@ -185,7 +233,9 @@ async fn connection(
             }
         };
         let right = required(&request.method);
-        let admitted = policy.permits(&stream, right) && policy.admit_method(&request.method);
+        let scoped = gui_method(&request.method);
+        let admitted =
+            policy.permits(&stream, right, scoped) && policy.admit_method(&request.method);
         let submission = matches!(
             request.method,
             Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
@@ -205,7 +255,7 @@ async fn connection(
             }
         };
         // A watch can block between admission and reply.
-        if !policy.permits(&stream, right) {
+        if !policy.permits(&stream, right, scoped) {
             // An admitted submission may already be durable or written to the
             // phone. Withhold the receipt and let the SDK report uncertainty.
             if admitted && submission {
@@ -243,7 +293,7 @@ pub async fn serve(
             Some(_) = handlers.join_next(), if !handlers.is_empty()=>(),
             incoming=listener.accept(), if handlers.len()<32 => {
                 match incoming {
-                    Ok((stream,_)) if policy.permits(&stream,STATUS) => {
+                    Ok((stream,_)) if policy.permits(&stream,STATUS,true) => {
                         handlers.spawn(connection(stream,service.clone(),policy.clone(),signal.clone()));
                     }
                     Ok(_)=>(),
@@ -262,8 +312,14 @@ pub async fn serve(
 #[test]
 fn validation_restricts_methods_and_never_retries() {
     let policy = Policy::validation(PathBuf::new());
+    let gui = Policy::gui_validation(PathBuf::new());
+    assert!(!gui.can_send());
+    assert!(gui.admit_method(&Method::Connect));
+    assert!(!gui.admit_method(&Method::Connect));
     assert!(!policy.can_send());
     for method in [
+        Method::Discover { scan: true },
+        Method::CancelPair { revision: 0 },
         Method::Pair {
             locator: String::new(),
         },
@@ -290,6 +346,7 @@ fn validation_restricts_methods_and_never_retries() {
         },
     ] {
         assert!(!policy.admit_method(&method));
+        assert!(!gui.admit_method(&method));
     }
     assert!(policy.admit_method(&Method::Connect));
     assert!(policy.admit_method(&Method::Disconnect));
@@ -305,4 +362,50 @@ fn validation_restricts_methods_and_never_retries() {
     assert!(normal.can_send());
     assert!(normal.admit_method(&Method::Connect));
     assert!(normal.admit_method(&Method::Connect));
+}
+
+#[test]
+fn gui_requires_current_trusted_sibling_and_scoped_requests() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = crate::tests::dir();
+    let cli = dir.path().join("tuxt");
+    let gui = dir.path().join("tuxt-gui");
+    let other = dir.path().join("other");
+    fs::write(&cli, []).unwrap();
+    fs::write(&other, []).unwrap();
+    let peer = fs::metadata(&other).unwrap();
+    let uid = peer.uid();
+    let policy = Policy::local(cli.clone());
+    assert!(policy.sibling(&fs::metadata(&cli).unwrap(), uid, SEND, false));
+    assert!(!policy.sibling(&peer, uid, READ, true));
+    symlink(&other, &gui).unwrap();
+    assert!(!policy.sibling(&peer, uid, READ, true));
+    fs::rename(&other, &gui).unwrap();
+    fs::set_permissions(&gui, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(!policy.sibling(&fs::metadata(&gui).unwrap(), uid, READ, true));
+    fs::set_permissions(&gui, fs::Permissions::from_mode(0o755)).unwrap();
+    let gui_peer = fs::metadata(&gui).unwrap();
+    assert!(policy.sibling(&gui_peer, uid, READ | WATCH, true));
+    assert!(policy.sibling(&gui_peer, uid, ADMIN | READ, true));
+    assert!(policy.sibling(&gui_peer, uid, SEND, true));
+    assert!(!policy.sibling(&gui_peer, uid, SEND, false));
+    assert!(!gui_method(&Method::Hello { version: 1 }));
+    assert!(!gui_method(&Method::Send {
+        recipient: String::new(),
+        text: String::new(),
+        request_id: String::new()
+    }));
+    assert!(!gui_method(&Method::Watch { after: 0 }));
+    assert!(gui_method(&Method::SendScoped {
+        recipient: String::new(),
+        text: String::new(),
+        request_id: String::new(),
+        revision: 1
+    }));
+    assert!(!policy.sibling(&gui_peer, uid, READ | WATCH, false));
+    assert!(!Policy::validation(cli.clone()).sibling(&gui_peer, uid, STATUS, true));
+    assert!(!Policy::recovery_validation(cli).sibling(&gui_peer, uid, STATUS, true));
+    fs::rename(&gui, &other).unwrap();
+    fs::write(&gui, []).unwrap();
+    assert!(!policy.sibling(&gui_peer, uid, READ, true));
 }

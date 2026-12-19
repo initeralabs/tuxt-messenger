@@ -31,6 +31,14 @@ fn read(db: &Connection, scope: Scope, recipient: &str) -> Result<Draft> {
 }
 
 impl Store {
+    pub async fn draft_recipients(&self, scope: Scope) -> Result<Vec<String>> {
+        self.call(move |db| {
+            require_route(db,scope)?;
+            let mut stmt=db.prepare("SELECT recipient FROM drafts WHERE scope=? AND body IS NOT NULL ORDER BY recipient LIMIT 101")?;
+            Ok(stmt.query_map([scope_key(scope)],|row|row.get(0))?.collect::<rusqlite::Result<_>>()?)
+        }).await
+    }
+
     pub async fn draft(&self, scope: Scope, recipient: String) -> Result<Draft> {
         self.call(move |db| read(db, scope, &recipient)).await
     }

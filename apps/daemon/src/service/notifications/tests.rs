@@ -65,7 +65,7 @@ impl ScreenSaver {
     }
 }
 
-struct Notifications(mpsc::UnboundedSender<String>);
+struct Notifications(mpsc::UnboundedSender<String>, bool);
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
@@ -85,7 +85,11 @@ impl Notifications {
             || replaces_id != 0
             || !icon.is_empty()
             || summary != "Tuxt Messenger"
-            || !actions.is_empty()
+            || (if self.1 {
+                actions != ["default", "Open"]
+            } else {
+                !actions.is_empty()
+            })
             || hints.len() != 1
             || hints.get("transient").and_then(|v| bool::try_from(v).ok()) != Some(true)
             || expiry != 5000
@@ -106,7 +110,7 @@ async fn check(
     message: &tuxt_core::Message,
     expected: &str,
 ) {
-    notify(client, mode, async {
+    notify(client, mode, None, async {
         Ok(Some(tuxt_core::Message::received(message.original.clone())))
     })
     .await
@@ -123,7 +127,7 @@ async fn desktop_receives_only_opted_in_previews_when_unlocked() {
         .unwrap()
         .name("org.freedesktop.Notifications")
         .unwrap()
-        .serve_at("/org/freedesktop/Notifications", Notifications(tx))
+        .serve_at("/org/freedesktop/Notifications", Notifications(tx, false))
         .unwrap()
         .build()
         .await
@@ -167,7 +171,7 @@ async fn desktop_receives_only_opted_in_previews_when_unlocked() {
     }
     check(&client, &mut alerts, "full", &message, "&lt;&gt;&amp;").await;
     check(&client, &mut alerts, "sender", &message, &sender).await;
-    notify(&client, "full", async {
+    notify(&client, "full", None, async {
         locked.store(true, Ordering::Relaxed);
         Ok(Some(tuxt_core::Message::received(message.original.clone())))
     })
@@ -179,4 +183,109 @@ async fn desktop_receives_only_opted_in_previews_when_unlocked() {
     for mode in ["sender", "full"] {
         check(&client, &mut alerts, mode, &message, "New message").await;
     }
+}
+
+struct Application(mpsc::UnboundedSender<()>);
+#[zbus::interface(name = "org.freedesktop.Application")]
+impl Application {
+    fn activate(&self, platform_data: HashMap<String, OwnedValue>) {
+        assert!(platform_data.is_empty());
+        self.0.send(()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn private_click_opens_once_without_sending_identity_over_the_bus() {
+    let (_bus, address) = private_bus();
+    let (tx, mut alerts) = mpsc::unbounded_channel();
+    let (activated, mut events) = mpsc::unbounded_channel();
+    let desktop = Builder::address(address.as_str())
+        .unwrap()
+        .name("org.freedesktop.Notifications")
+        .unwrap()
+        .name("org.tuxt.Messenger")
+        .unwrap()
+        .serve_at("/org/freedesktop/Notifications", Notifications(tx, true))
+        .unwrap()
+        .serve_at("/org/tuxt/Messenger", Application(activated))
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let client = Builder::address(address.as_str())
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let state = Arc::new(Mutex::new(State::default()));
+    let id = MessageId(Uuid::now_v7());
+    let action = Action {
+        state: state.clone(),
+        revision: 1,
+        id,
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+    };
+    notify(&client, "private", Some(action), async { Ok(None) })
+        .await
+        .unwrap();
+    assert!(alerts.try_recv().unwrap() == PRIVATE);
+    for (alert, key) in [(2u32, "default"), (1, "reply"), (1, "default")] {
+        desktop
+            .emit_signal(
+                None::<&str>,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                &(alert, key),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut state = state.lock().await;
+    let session = Arc::new(());
+    assert!(state.update(1, &session, None) == Some(id));
+    assert!(state.update(1, &session, None).is_none());
+}
+
+#[test]
+fn focus_and_activation_are_scoped_and_expire() {
+    let mut state = State::default();
+    let session = Arc::new(());
+    let focus = Some(Uuid::now_v7().to_string());
+    state.update(1, &session, focus.clone());
+    state.update(1, &session, focus.clone());
+    assert_eq!(state.claims.len(), 1);
+    state.claims[0].until = Instant::now();
+    state.prune(1);
+    assert!(state.claims.is_empty());
+    state.update(1, &session, focus.clone());
+    let id = MessageId(Uuid::now_v7());
+    state.pending = Some((1, id, Instant::now() + Duration::from_secs(1)));
+    assert!(state.update(2, &session, None).is_none());
+    assert!(state.claims.is_empty());
+    state.pending = Some((2, id, Instant::now()));
+    assert!(state.update(2, &session, focus).is_none());
+    drop(session);
+    state.prune(2);
+    assert!(state.claims.is_empty());
+}
+
+#[tokio::test]
+async fn preview_choice_persists_and_bad_configuration_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Desktop::new(dir.path());
+    assert!(desktop.configure(Some("sender".into())).await.unwrap() == "sender");
+    assert!(desktop.configure(Some("invalid".into())).await == Err(Error::Invalid));
+    let reopened = Desktop::new(dir.path());
+    assert!(reopened.configure(None).await.unwrap() == "sender");
+    fs::write(&desktop.file, "bad").unwrap();
+    assert!(Desktop::new(dir.path()).configure(None).await.unwrap() == "off");
 }

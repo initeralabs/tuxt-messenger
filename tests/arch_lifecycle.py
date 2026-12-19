@@ -40,7 +40,7 @@ def verify_unit(directory, unit, daemon):
                    check=True, env=env, cwd=directory, timeout=15)
 
 
-def check(packages, previous=None, *, from_m2=False):
+def check(packages, previous=None, *, from_m2=False, gui=None):
     if os.getuid() == 0 or not __debug__:
         raise SystemExit("Run unprivileged with Python assertions enabled")
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
@@ -118,6 +118,30 @@ def check(packages, previous=None, *, from_m2=False):
         install(packages, current, True)
         for db, data in histories.items():
             assert db.read_bytes() == data
+        if gui:
+            assert query("-Qp", gui).split() == ["tuxt-gui", current]
+            gui_binary = root / "usr/bin/tuxt-gui"
+            artifacts = {
+                licenses / "tuxt-gui/LICENSE": repo / "LICENSE",
+                licenses / "tuxt-gui/THIRD-PARTY.txt": notices / "tuxt-gui.txt",
+            }
+            for folder, suffix in (("applications", "desktop"), ("dbus-1/services", "service"),
+                                   ("icons/hicolor/scalable/apps", "svg")):
+                name = f"org.tuxt.Messenger.{suffix}"
+                artifacts[root / "usr/share" / folder / name] = repo / "packaging/desktop" / name
+            for _ in range(2):
+                subprocess.run([*args, "-U", gui], check=True, cwd=root, timeout=60)
+                assert os.access(gui_binary, os.X_OK)
+                for installed, source in artifacts.items():
+                    assert installed.read_bytes() == source.read_bytes()
+            # Exercise a GUI-only installation on the isolated display.
+            subprocess.run([*args, "-R", "tuxt-cli"], check=True, cwd=root, timeout=60)
+            assert not (root / "usr/bin/tuxt").exists()
+            subprocess.run([sys.executable, "-I", "-B", repo / "tests/gui.py", gui_binary],
+                           cwd=root, check=True, timeout=45)
+            subprocess.run([*args, "-R", "tuxt-gui"], check=True, cwd=root, timeout=60)
+            assert all(not path.exists() for path in [gui_binary, *artifacts])
+            install(packages, current, True)
         service("disable")
         subprocess.run([*args, "-R", *sorted(NAMES)], check=True, cwd=root, timeout=60)
         for db, data in histories.items():
@@ -129,11 +153,12 @@ def check(packages, previous=None, *, from_m2=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("packages", nargs=2, type=Path, metavar="CURRENT")
+    parser.add_argument("--gui", type=Path, help="Matching GUI archive for isolated launch and removal")
     previous = parser.add_mutually_exclusive_group()
     previous.add_argument("--previous-m2", nargs=2, type=Path, metavar="M2")
     previous.add_argument("--previous", nargs=2, type=Path, metavar="OLDER")
     options = parser.parse_args()
     check([p.resolve(strict=True) for p in options.packages],
           [p.resolve(strict=True) for p in options.previous or options.previous_m2 or []],
-          from_m2=bool(options.previous_m2))
+          from_m2=bool(options.previous_m2), gui=options.gui.resolve(strict=True) if options.gui else None)
     print("Disposable Arch package lifecycle passed")

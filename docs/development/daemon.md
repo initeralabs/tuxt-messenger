@@ -1,13 +1,54 @@
 # M2 · Daemon and review evidence
 
 This is the historical single-phone contract. For the current branch use the
-[M3 checkpoints](m3-checkpoints.md) and [Arch preview](arch.md).
+[M3 checkpoints](m3-checkpoints.md), [M4 plan](m4.md) and [Arch preview](arch.md).
 After a successful explicit connection, startup can now reconnect and
 submit previously consented queued work. Pause before maintenance.
 
 [CLI and SDK](cli.md) · [Encrypted history](storage.md) · [Bluetooth provider](bluetooth.md) · [M2 plan](m2.md)
 
-## Running the local service
+## M4 daemon decisions
+
+In normal mode, trust installed sibling executables `tuxt` and `tuxt-gui`
+independently. The GUI can run without the CLI. Both require a matching
+Unix peer UID and matching executable device and inode at admission and
+reply. A sibling must be a regular file owned by root or the current user
+with no group or other write permissions. Symlinks fail this check.
+A package replacement invalidates the old executable on the next check.
+The M3 validation modes still admit only the designated CLI. The separate
+`--validation-gui` mode admits the sibling GUI in a disposable session for
+cached history and one connect attempt. It denies pairing, submissions and
+queue creation, disables recovery and uses a fresh private keyring.
+
+Both first-party clients administer devices and can read local content,
+update drafts, authorize submissions and review or cancel queued work.
+The GUI uses API v2 with scoped sends and watches. Preserve the historical
+`local-cli` request namespace across both clients so a receipt can be
+reconciled from either after restart. Accepted delayed intent survives
+client exit and binary upgrades. Removing a frontend does not cancel
+queued work. The [integration grant](m3-checkpoints.md#desktop-and-access)
+remains read-only. Trusted directory ancestors and a trusted user session
+are essential.
+
+`devices.discover` with `scan=false` lists existing unblocked bonds.
+An explicit scan also includes cached and nearby candidates. BlueZ
+discovery runs for up to six seconds, with a 15-second overall deadline
+and at most 256 candidates examined. This list can include other devices.
+Treat remote names as untrusted display data. Verify the phone and matching
+agent codes before pairing. Saving and selecting a route leaves it paused.
+Explicit Pair accepts only a matching locator on the selected route or
+the first phone on an empty registry. It can establish a new bond and
+resume the queue. Connect and background recovery only reuse a bond.
+Do not attach a replacement phone to an old route based on a matching
+locator. Check the selected phone and queue before any resume.
+
+A second v2 socket can request cancellation of an in-progress explicit
+Pair at its current selection revision. The daemon discards the opening
+attempt and pauses the saved route when cancellation wins. Dropping an
+active BlueZ pairing request asks BlueZ to cancel. A completed bond
+can remain. Check status and paired devices before another attempt.
+
+## Running the local service (historical M2)
 
 Build `cargo build --locked -p tuxtd -p tuxt-cli` with a current stable Rust
 toolchain, pkg-config, D-Bus development headers, a C compiler and OpenSSL

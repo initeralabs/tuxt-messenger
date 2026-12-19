@@ -2,10 +2,12 @@
 members = [
     "apps/cli",
     "apps/daemon",
+    "apps/gui",
     "crates/client",
     "crates/core",
     "crates/providers/bluetooth",
     "crates/storage",
+    "crates/theme",
     "protocols/ancs",
     "protocols/map",
     "protocols/obex",

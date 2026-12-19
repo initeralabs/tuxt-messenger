@@ -1,0 +1,825 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::session::{self, Snapshot, Target};
+use serde_json::Value;
+use std::time::Duration;
+use tuxt_client::{Cursor, Error, Method};
+
+mod compose;
+mod keys;
+mod setup;
+
+fn clear(container: &Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn wrapped(text: &str, class: &str) -> Label {
+    let l = label(text, class);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l
+}
+
+fn button(text: &str, action: impl Fn() + 'static) -> Button {
+    let b = Button::with_label(text);
+    b.connect_clicked(move |_| action());
+    b
+}
+
+fn stamp(row: &Value) -> String {
+    row["observed_ms"]
+        .as_i64()
+        .and_then(|ms| glib::DateTime::from_unix_local(ms / 1000).ok())
+        .and_then(|date| date.format("%b %e · %H:%M").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn state(row: &Value) -> &'static str {
+    match row["status"].as_str() {
+        Some("received") => "Received",
+        Some("accepted") => "Accepted by phone",
+        Some("failed") => "Failed",
+        Some("cancelled") => "Cancelled",
+        Some("queued") if row["held"] == true => "Held for previous selection",
+        Some("queued") => "Queued",
+        Some("pending") => "Pending",
+        Some("submitting") => "Submitting",
+        Some("unknown") => "Unknown outcome · Do not resend",
+        _ => "Unclear origin",
+    }
+}
+
+pub struct Live {
+    window: glib::WeakRef<gtk::Window>,
+    split: gtk::Paned,
+    search: gtk::SearchEntry,
+    list: Box,
+    top: Box,
+    detail: Box,
+    status: Label,
+    notice: Label,
+    back: Button,
+    rail: Button,
+    collapsed: Cell<bool>,
+    narrow: Cell<bool>,
+    showing: Cell<bool>,
+    data: RefCell<Option<Snapshot>>,
+    target: RefCell<Option<Target>>,
+    rows: RefCell<Vec<Value>>,
+    generation: Cell<u64>,
+    watching: Cell<bool>,
+    wide_position: Cell<i32>,
+    last_editor: RefCell<Option<String>>,
+    unread: RefCell<std::collections::HashMap<Target, usize>>,
+    focused_row: RefCell<Option<Target>>,
+    selection: Cell<u64>,
+    list_limit: Cell<usize>,
+    history_limit: Cell<usize>,
+    busy: Cell<bool>,
+    dialog: RefCell<Option<gtk::Window>>,
+    drafts: RefCell<compose::Drafts>,
+}
+
+impl Live {
+    pub fn mount(window: &gtk::Window) -> Rc<Self> {
+        styles(window);
+        let root = column(0, 0);
+        let sidebar = column(10, 10);
+        sidebar.add_css_class("sidebar");
+        let rail = Button::from_icon_name("sidebar-show-symbolic");
+        rail.set_tooltip_text(Some("Toggle conversation rail"));
+        name(&rail, "Toggle conversation rail");
+        let top = Box::new(gtk::Orientation::Horizontal, 6);
+        let title = label("Tuxt", "title-1");
+        title.set_hexpand(true);
+        top.append(&title);
+        let head = Box::new(gtk::Orientation::Horizontal, 6);
+        head.append(&rail);
+        head.append(&top);
+        sidebar.append(&head);
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Search conversations")
+            .build();
+        name(&search, "Search conversations");
+        sidebar.append(&search);
+        let list = column(2, 4);
+        sidebar.append(&scroll(&list));
+        let status = wrapped("Opening local history…", "body");
+        sidebar.append(&status);
+        let pane = column(0, 0);
+        let back = Button::with_mnemonic("_Back to conversations");
+        back.add_css_class("flat");
+        back.set_visible(false);
+        pane.append(&back);
+        let detail = column(0, 0);
+        pane.append(&detail);
+        let split = panes(&sidebar, &pane);
+        root.append(&split);
+        let notice = wrapped("", "body");
+        notice.set_visible(false);
+        notice.set_margin_start(12);
+        notice.set_margin_end(12);
+        root.append(&notice);
+        window.set_child(Some(&root));
+        let ui = Rc::new(Self {
+            window: window.downgrade(),
+            split,
+            search,
+            list,
+            top,
+            detail,
+            status,
+            notice,
+            back,
+            rail,
+            collapsed: Cell::default(),
+            narrow: Cell::default(),
+            showing: Cell::default(),
+            data: RefCell::default(),
+            target: RefCell::default(),
+            rows: RefCell::default(),
+            generation: Cell::default(),
+            watching: Cell::default(),
+            wide_position: Cell::new(290),
+            last_editor: RefCell::default(),
+            unread: RefCell::default(),
+            focused_row: RefCell::default(),
+            selection: Cell::default(),
+            list_limit: Cell::new(100),
+            history_limit: Cell::new(100),
+            busy: Cell::default(),
+            dialog: RefCell::default(),
+            drafts: RefCell::default(),
+        });
+        ui.controls();
+        ui.back.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_list()
+        ));
+        ui.rail.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if !ui.collapsed.get() {
+                    ui.wide_position.set(ui.split.position());
+                }
+                ui.collapsed.set(!ui.collapsed.get());
+                ui.layout();
+                ui.split.set_position(if ui.collapsed.get() {
+                    88
+                } else {
+                    ui.wide_position.get()
+                });
+                ui.render_list();
+            }
+        ));
+        ui.search.connect_search_changed(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                ui.list_limit.set(100);
+                ui.refresh();
+            }
+        ));
+        ui.search.connect_activate(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if let Some(row) = ui.list.first_child().and_downcast::<Button>() {
+                    row.emit_clicked();
+                }
+            }
+        ));
+        ui.shortcuts(window);
+        window.connect_realize(glib::clone!(
+            #[strong]
+            ui,
+            move |window| {
+                if let Some(surface) = window.surface() {
+                    surface.connect_layout(glib::clone!(
+                        #[weak]
+                        ui,
+                        move |_, width, _| {
+                            let em = ui.split.pango_context().metrics(None, None).height()
+                                / gtk::pango::SCALE;
+                            let narrow = width < 42 * em;
+                            if ui.narrow.replace(narrow) != narrow {
+                                if narrow && ui.split.start_child().unwrap().focus_child().is_some()
+                                {
+                                    ui.showing.set(false);
+                                }
+                                ui.layout();
+                                ui.render_list();
+                            }
+                        }
+                    ));
+                }
+            }
+        ));
+        window.connect_close_request(glib::clone!(
+            #[weak]
+            ui,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_| ui.before_close()
+        ));
+        ui.refresh();
+        ui
+    }
+
+    fn layout(&self) {
+        let narrow = self.narrow.get();
+        let rail = self.collapsed.get() && !narrow;
+        self.split
+            .start_child()
+            .unwrap()
+            .set_visible(!narrow || !self.showing.get());
+        self.split
+            .end_child()
+            .unwrap()
+            .set_visible(!narrow || self.showing.get());
+        self.back.set_visible(narrow);
+        self.rail.set_visible(!narrow);
+        self.top.set_visible(!rail);
+        self.search.set_visible(!rail);
+        self.status.set_visible(!rail);
+    }
+    fn show_list(&self) {
+        self.showing.set(false);
+        self.layout();
+        self.search.grab_focus();
+    }
+    fn tell(&self, text: &str) {
+        self.notice.set_text(text);
+        self.notice.set_visible(!text.is_empty());
+        if !text.is_empty() {
+            self.notice
+                .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+
+    fn reset(&self) {
+        self.selection.set(self.selection.get() + 1);
+        self.data.take();
+        self.target.take();
+        self.rows.take();
+        self.drafts.take();
+        self.last_editor.take();
+        self.unread.take();
+        self.focused_row.take();
+        self.collapsed.set(false);
+        self.close_dialog();
+        self.showing.set(false);
+        if !self.search.text().is_empty() {
+            self.search.set_text("");
+        }
+        clear(&self.detail);
+        clear(&self.list);
+        self.layout();
+    }
+
+    fn record_arrival(&self, view: &Snapshot, id: &str) {
+        let Some(row) = view
+            .rows
+            .iter()
+            .find(|r| r["message_id"] == id && r["status"] == "received")
+        else {
+            return;
+        };
+        let Some(target) = Target::from_row(row) else {
+            return;
+        };
+        if self
+            .data
+            .borrow()
+            .as_ref()
+            .is_none_or(|old| old.rows.iter().any(|r| r["message_id"] == id))
+        {
+            return;
+        }
+        if self.detail.is_mapped()
+            && self.window.upgrade().is_some_and(|w| w.is_active())
+            && self.target.borrow().as_ref() == Some(&target)
+        {
+            return;
+        }
+        *self.unread.borrow_mut().entry(target).or_default() += 1;
+        self.list
+            .announce("New message", gtk::AccessibleAnnouncementPriority::Medium);
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        self.refresh_after(None);
+    }
+    fn refresh_after(self: &Rc<Self>, arrival: Option<String>) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let mut query = self.search.text().trim().to_owned();
+        // An oversized paste must not turn into an Invalid snapshot and erase local edits.
+        if query.len() > 4096 {
+            query.clear();
+            self.tell("Search is limited to 4096 bytes. Showing all conversations.");
+        }
+        session::run(
+            session::snapshot(self.list_limit.get(), query),
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |result| {
+                    if ui.generation.get() != generation {
+                        return;
+                    }
+                    let view = match result {
+                        Ok(view) => view,
+                        Err(error) => {
+                            ui.reset();
+                            ui.unavailable(error);
+                            if error == Error::Expired {
+                                ui.refresh();
+                            }
+                            return;
+                        }
+                    };
+                    let cursor = Cursor::try_from(&view.status).unwrap();
+                    let changed = ui.data.borrow().as_ref().is_some_and(|old| {
+                        old.revision() != view.revision() || old.selected() != view.selected()
+                    });
+                    if changed {
+                        ui.reset();
+                        ui.tell("Phone selection changed.");
+                    }
+                    if ui.data.borrow().as_ref() != Some(&view) {
+                        if !changed && let Some(id) = arrival.as_deref() {
+                            ui.record_arrival(&view, id);
+                        }
+                        ui.data.replace(Some(view));
+                        ui.render_list();
+                        if ui
+                            .data
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|v| v.selected().is_some())
+                        {
+                            ui.update_status();
+                        }
+                        if ui.target.borrow().is_some() {
+                            ui.load(false);
+                        } else {
+                            ui.welcome();
+                        }
+                    }
+                    if ui.data.borrow().as_ref().unwrap().selected().is_some()
+                        && !ui.watching.replace(true)
+                    {
+                        session::run(
+                            session::watch(cursor),
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move |event| {
+                                    ui.watching.set(false);
+                                    if ui.generation.get() == generation
+                                        && matches!(
+                                            event,
+                                            Err(Error::Forbidden | Error::Locked | Error::Expired)
+                                        )
+                                    {
+                                        ui.reset();
+                                    }
+                                    let arrival = if ui.generation.get() == generation {
+                                        event.ok().flatten()
+                                    } else {
+                                        None
+                                    };
+                                    ui.refresh_after(arrival);
+                                }
+                            ),
+                        );
+                    }
+                }
+            ),
+        );
+    }
+
+    fn render_list(self: &Rc<Self>) {
+        let data = self.data.borrow();
+        let Some(view) = data.as_ref() else { return };
+        let refocus = self.list.focus_child().is_some();
+        clear(&self.list);
+        if view.selected().is_none() {
+            drop(data);
+            self.update_status();
+            return;
+        }
+        let rail = self.collapsed.get() && !self.narrow.get();
+        let mut seen = std::collections::HashSet::new();
+        for (target, row) in view
+            .rows
+            .iter()
+            .filter_map(|r| Some((Target::from_row(r)?, Some(r))))
+            .chain(
+                view.drafts
+                    .iter()
+                    .map(|a| (Target::Address(a.clone()), None)),
+            )
+        {
+            let (title, draft) = match &target {
+                Target::Address(a) => {
+                    if !seen.insert(a.clone()) {
+                        continue;
+                    }
+                    (view.name(a), view.drafts.contains(a))
+                }
+                Target::Isolated(_) if row.is_some_and(|r| r["suspected_group"] == true) => {
+                    ("Group".into(), false)
+                }
+                Target::Isolated(_) => ("Unknown source".into(), false),
+            };
+            let item = Button::new();
+            item.add_css_class("flat");
+            item.add_css_class("thread");
+            if self.target.borrow().as_ref() == Some(&target) {
+                item.add_css_class("active");
+                item.update_state(&[gtk::accessible::State::Selected(Some(true))]);
+            }
+            let summary = Box::new(gtk::Orientation::Horizontal, 8);
+            let initials = title
+                .split_whitespace()
+                .filter_map(|s| s.chars().next())
+                .take(2)
+                .collect::<String>();
+            let avatar = label(&initials, "avatar");
+            avatar.set_xalign(0.5);
+            avatar.set_valign(gtk::Align::Center);
+            summary.append(&avatar);
+            let preview = if row.is_some_and(|r| r["read_only"] != false) {
+                "Read only"
+            } else if draft {
+                "Draft"
+            } else {
+                row.and_then(|r| r["text"].as_str())
+                    .unwrap_or("Content omitted")
+            };
+            if !rail {
+                let info = column(0, 3);
+                info.set_hexpand(true);
+                for (value, class) in [(&*title, "heading"), (preview, "body")] {
+                    let l = label(value, class);
+                    l.set_single_line_mode(true);
+                    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    l.set_width_chars(10);
+                    info.append(&l);
+                }
+                if let Some(row) = row {
+                    info.append(&label(&stamp(row), "caption"));
+                }
+                summary.append(&info);
+            }
+            let count = self.unread.borrow().get(&target).copied().unwrap_or(0);
+            if count > 0 {
+                let badge = label(&count.to_string(), "badge");
+                summary.append(&badge);
+                name(&item, &format!("{title}, {count} new"));
+            } else {
+                name(&item, &title);
+            }
+            let restore = refocus && self.focused_row.borrow().as_ref() == Some(&target);
+            item.connect_has_focus_notify(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[strong]
+                target,
+                move |row| {
+                    if row.has_focus() {
+                        ui.focused_row.replace(Some(target.clone()));
+                    }
+                }
+            ));
+            item.set_child(Some(&summary));
+            item.connect_clicked(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |_| ui.open(target.clone())
+            ));
+            self.list.append(&item);
+            if restore {
+                item.grab_focus();
+            }
+        }
+        if self.list.first_child().is_none() && !rail {
+            self.list.append(&wrapped("No conversations", "body"));
+        }
+        if view.partial && !rail {
+            self.list.append(&wrapped(
+                "Showing a subset of contacts or drafts.",
+                "caption",
+            ));
+        }
+        if view.truncated && !rail {
+            if self.search.text().trim().is_empty() {
+                self.list.append(&button(
+                    "Load more",
+                    glib::clone!(
+                        #[weak(rename_to=ui)]
+                        self,
+                        move || {
+                            ui.list_limit.set(ui.list_limit.get() + 100);
+                            ui.refresh();
+                        }
+                    ),
+                ));
+            } else {
+                self.list.append(&wrapped(
+                    "Showing recent matches. Refine your search.",
+                    "caption",
+                ));
+            }
+        }
+    }
+
+    fn open(self: &Rc<Self>, target: Target) {
+        self.unread.borrow_mut().remove(&target);
+        self.target.replace(Some(target));
+        self.rows.take();
+        self.history_limit.set(100);
+        self.showing.set(true);
+        self.layout();
+        self.render_list();
+        clear(&self.detail);
+        self.load(true);
+    }
+
+    fn load(self: &Rc<Self>, focus: bool) {
+        let Some(target) = self.target.borrow().clone() else {
+            return;
+        };
+        let data = self.data.borrow();
+        let Some(view) = data.as_ref() else { return };
+        let token = self.selection.get() + 1;
+        self.selection.set(token);
+        match target {
+            Target::Isolated(id) => {
+                let rows = view
+                    .rows
+                    .iter()
+                    .filter(|r| r["message_id"] == id)
+                    .cloned()
+                    .collect();
+                self.show_history(rows, false, focus);
+            }
+            Target::Address(a) => session::run(
+                session::history(view.revision(), a, self.history_limit.get()),
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move |reply| {
+                        if ui.selection.get() != token {
+                            return;
+                        }
+                        match reply {
+                            Ok((rows, more)) => ui.show_history(rows, more, focus),
+                            Err(e) => {
+                                clear(&ui.detail);
+                                ui.rows.take();
+                                ui.tell(session::explain(e));
+                                if matches!(e, Error::Expired | Error::Locked | Error::Forbidden) {
+                                    ui.reset();
+                                    ui.refresh();
+                                }
+                            }
+                        }
+                    }
+                ),
+            ),
+        }
+    }
+
+    fn show_history(self: &Rc<Self>, rows: Vec<Value>, more: bool, focus: bool) {
+        if !focus && *self.rows.borrow() == rows && self.detail.first_child().is_some() {
+            return;
+        }
+        let Some(target) = self.target.borrow().clone() else {
+            return;
+        };
+        let data = self.data.borrow();
+        let Some(view) = data.as_ref() else { return };
+        if rows.is_empty() && !self.rows.borrow().is_empty() && matches!(target, Target::Address(_))
+        {
+            self.close_dialog();
+            self.target.take();
+            self.rows.take();
+            self.tell("Conversation identity changed. Select a verified destination again.");
+            self.show_list();
+            self.welcome();
+            return;
+        }
+        let recipient = target.recipient(&rows).filter(|_| !receive_only());
+        let header = column(12, 4);
+        let title = match &target {
+            Target::Address(a) => view.name(a),
+            _ if rows.iter().any(|r| r["suspected_group"] == true) => "Group".into(),
+            _ => "Unknown source".into(),
+        };
+        header.append(&wrapped(&title, "title-2"));
+        if let Target::Address(a) = &target
+            && title != *a
+        {
+            header.append(&wrapped(a, "body"));
+        }
+        let messages = column(16, 12);
+        if more {
+            messages.append(&button(
+                "Older messages",
+                glib::clone!(
+                    #[weak(rename_to=ui)]
+                    self,
+                    move || {
+                        ui.history_limit.set(ui.history_limit.get() + 100);
+                        ui.load(false);
+                    }
+                ),
+            ));
+        }
+        for row in rows.iter().rev() {
+            let outgoing = !matches!(row["status"].as_str(), Some("received" | "ambiguous"));
+            messages.append(&message(
+                outgoing,
+                row["text"].as_str().unwrap_or("Content omitted"),
+                &format!("{} · {}", state(row), stamp(row)),
+            ));
+        }
+        let history = scroll(&messages);
+        history.set_focusable(true);
+        name(&history, "Message history");
+        let previous = self
+            .detail
+            .first_child()
+            .and_then(|w| w.next_sibling())
+            .and_downcast::<ScrolledWindow>();
+        let prepend = rows.first().and_then(|r| r["message_id"].as_str())
+            == self
+                .rows
+                .borrow()
+                .first()
+                .and_then(|r| r["message_id"].as_str());
+        let position = previous.map(|s| {
+            let adj = s.vadjustment();
+            (adj.upper() - adj.value() - adj.page_size(), adj.value())
+        });
+        let keep_editor = !focus
+            && recipient.is_some()
+            && self.rows.borrow().iter().all(|r| r["read_only"] == false)
+            && self.detail.last_child().is_some();
+        if keep_editor {
+            self.detail.remove(&self.detail.first_child().unwrap());
+            self.detail.remove(&self.detail.first_child().unwrap());
+            self.detail.prepend(&history);
+            self.detail.prepend(&header);
+        } else {
+            clear(&self.detail);
+            self.detail.append(&header);
+            self.detail.append(&history);
+            if let Some(a) = recipient {
+                self.composer(view.revision(), a);
+            } else {
+                self.detail.append(&wrapped(
+                    if receive_only() {
+                        "Receive-only check"
+                    } else {
+                        "Read only · Group or unverified individual destination"
+                    },
+                    "heading",
+                ));
+            }
+        }
+        self.rows.replace(rows);
+        if focus {
+            self.detail.announce(
+                if target.recipient(&self.rows.borrow()).is_some() && !receive_only() {
+                    "Direct conversation"
+                } else {
+                    "Read-only conversation"
+                },
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
+        }
+        if focus && !self.restore_editor() {
+            history.grab_focus();
+        }
+        history.add_tick_callback(move |s, _| {
+            let adj = s.vadjustment();
+            if adj.page_size() <= 0. {
+                return glib::ControlFlow::Continue;
+            }
+            let (bottom, top) = position.unwrap_or_default();
+            adj.set_value(if prepend || bottom < 2. {
+                adj.upper() - adj.page_size() - bottom
+            } else {
+                top
+            });
+            glib::ControlFlow::Break
+        });
+    }
+}
+
+#[cfg(test)]
+pub(super) fn exercise() {
+    use crate::interaction_tests::wait_for;
+    use crate::session::fixture::*;
+    use std::sync::atomic::Ordering::SeqCst;
+    fn find(widget: &gtk::Widget, title: &str) -> Option<Button> {
+        if let Some(button) = widget.downcast_ref::<Button>()
+            && button.label().as_deref() == Some(title)
+        {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(w) = child {
+            if let Some(button) = find(&w, title) {
+                return Some(button);
+            }
+            child = w.next_sibling();
+        }
+        None
+    }
+    let window = gtk::Window::builder()
+        .title("Interaction")
+        .default_width(960)
+        .default_height(640)
+        .build();
+    let ui = Live::mount(&window);
+    window.present();
+    wait_for(|| ui.list.first_child().is_some() && ui.data.borrow().is_some());
+    ui.rail.emit_clicked();
+    assert!(!ui.search.get_visible());
+    ui.rail.emit_clicked();
+    ui.list
+        .first_child()
+        .and_downcast::<Button>()
+        .unwrap()
+        .emit_clicked();
+    wait_for(|| ui.drafts.borrow().values().any(|d| d.loaded()));
+    let buffer = ui.drafts.borrow().values().next().unwrap().test_buffer();
+    buffer.set_text("α\n☕");
+    wait_for(|| SAVES.load(SeqCst) > 0 && ui.drafts.borrow().values().all(|d| d.saved()));
+    let click = |title: &str| {
+        let dialog = ui.dialog.borrow().clone();
+        let root = dialog.as_ref().unwrap_or(&window);
+        find(root.upcast_ref(), title)
+            .expect("missing action")
+            .emit_clicked();
+    };
+    click("Queue…");
+    assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    click("Cancel");
+    assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    click("Queue…");
+    click("Authorize send on reconnect");
+    wait_for(|| buffer.char_count() == 0);
+    ui.outbox();
+    wait_for(|| {
+        ui.dialog
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| find(w.upcast_ref(), "Cancel queued message").is_some())
+    });
+    click("Cancel queued message");
+    wait_for(|| CANCELS.load(SeqCst) == 1 && !ui.busy.get());
+    buffer.set_text("β");
+    wait_for(|| ui.drafts.borrow().values().all(|d| d.saved()));
+    click("Send…");
+    click("Send once now");
+    wait_for(|| RECEIPTS.load(SeqCst) == 1);
+    click("Send…");
+    wait_for(|| RECEIPTS.load(SeqCst) == 2);
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    assert!(buffer.char_count() > 0);
+    compose::check_late_receipt(&ui);
+    wait_for(|| ui.drafts.borrow().values().all(|d| d.saved()));
+    REVISION.store(2, SeqCst);
+    ui.refresh();
+    wait_for(|| ui.current(2));
+    assert!(ui.drafts.borrow().is_empty() && ui.target.borrow().is_none());
+    click("Choose phone");
+    click("Scan nearby");
+    let dialog_has = |label: &str| {
+        ui.dialog
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| find(w.upcast_ref(), label).is_some())
+    };
+    wait_for(|| dialog_has("Fixture · New\nTest"));
+    click("Fixture · New\nTest");
+    wait_for(|| ui.current(3) && dialog_has("Pair or reuse and connect"));
+    assert_eq!(PAIRS.load(SeqCst), 0);
+    click("Pair or reuse and connect");
+    wait_for(|| PAIRS.load(SeqCst) == 1);
+    click("Cancel pairing");
+    wait_for(|| STOP_PAIR.load(SeqCst) == 1 && !ui.busy.get());
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    window.close();
+}
