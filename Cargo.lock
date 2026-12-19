@@ -781,6 +781,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxt-obex"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
 name = "tuxt-probe"
 version = "0.1.0"
 dependencies = [

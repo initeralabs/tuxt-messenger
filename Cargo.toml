@@ -1,5 +1,5 @@
 [workspace]
-members = ["tools/probe"]
+members = ["protocols/obex", "tools/probe"]
 resolver = "3"
 
 [workspace.package]
