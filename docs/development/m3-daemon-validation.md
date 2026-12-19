@@ -99,9 +99,8 @@ starts retrieval immediately. There is no metadata-only daemon handshake.
    that default. Any exception needs a separate decision covering private
    message retrieval. A locked screen does not prevent it.
 2. In a private, unrecorded terminal confirm the intended phone is the only
-   paired MAP device on the sole adapter, already connected, with services
-   resolved. Steps 24, 26, 27, 28 and 29 have a bounded exception for an
-   unresolved cache described in Step 24. Check locally for pending phone sends. Keep unrelated clients
+   paired MAP device on the sole adapter, already connected. All live modes
+   use the bounded discovery check described in Step 24. Check locally for pending phone sends. Keep unrelated clients
    and auto-start units stopped. Do not open personal Tuxt storage to inspect
    it. A unique cache entry alone cannot verify ownership.
 3. Use matching binaries built from the reviewed checkout. Run the 17A
@@ -248,8 +247,14 @@ or manually issue a second daemon connect. The monitor allows 150 seconds
 for loss and 210 seconds after confirmed loss. Recovery may wait for the
 next scheduled poll to detect a stale transport.
 
-For the physical recovery modes only, an explicitly false discovery flag
-at admission starts a 30-second wait. Recheck the same connected, bonded,
+The daemon and MAP runners and the passive link check share a discovery
+gate. An explicitly false discovery flag starts up to 30 seconds of cache
+sampling, ending early on resolution. The passive check first takes three
+samples over ten seconds. Its zero exit means the link is eligible for
+verification. It never opens a profile. Record `link_readiness=resolved`
+or `link_readiness=direct_verification_required` separately from live results.
+A failed gate stops the check. Do not restart BlueZ or re-pair to change it.
+ Recheck the same connected, bonded,
 unblocked MAP phone on the sole powered adapter before the single explicit
 connection. Missing or malformed discovery state fails closed. Require
 secure MAP, MNS, a clear gap and a matched initial scan before any fault.
@@ -259,7 +264,7 @@ connection and BlueZ discovery state separately. A sampled
 after the [discovery grace period](m3-checkpoints.md#recovery). It does
 not prove that the lookup succeeded. A short attempt may evade sampling.
 Record `services_at_rescan` independently. An unresolved cache is acceptable
-at rescan and physical teardown only when the live profile and identity
+at rescan and teardown only when the live profile and identity
 checks pass. Teardown still requires a connected, unblocked, bonded
 candidate, a boolean discovery state and no local MNS advertisement.
 

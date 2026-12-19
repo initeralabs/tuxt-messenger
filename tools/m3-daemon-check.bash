@@ -21,7 +21,7 @@ case "$1" in
     --live-inbox|--live-restart|--live-recovery|--live-switch|--live-lock|--live-physical|--live-sharing|--live-reboot|--live-suspend|--live-adapter|--live-bluez|--live-denial) families='AF_UNIX AF_BLUETOOTH' ;;
     *) echo 'daemon_check=invalid_invocation'; exit 2 ;;
 esac
-cd /home/exobo/Work/tuxt-messenger || exit 2
+cd "$(dirname "$0")/.." || exit 2
 for binary in target/debug/tuxt target/debug/tuxtd; do
     if ! flags=$(stat -c %a "$binary") || [[ ! -f $binary || -L $binary || ! -O $binary || ! -x $binary ]] ||
         (( 8#$flags & 06022 )); then
@@ -74,9 +74,14 @@ from m3_private import (cached_locator, check_scope, disposable_bus, environment
                         require, restricted, swap_disabled, wait_scan)
 
 
+def recheck_link(locator):
+    # Admission already gave discovery its grace period. Preserve all other gates.
+    require(cached_locator(True, allow_unresolved=True) == locator)
+
+
 def receive_once(cli, locator, device, revision, baseline, automatic=False):
     if not automatic:
-        require(cached_locator(True) == locator)
+        recheck_link(locator)
         require(check_scope(cli, device, revision) == baseline)
     # A lost connect response may still mean a running scan. Always request pause.
     try:
@@ -94,7 +99,7 @@ def receive_once(cli, locator, device, revision, baseline, automatic=False):
 def observe_sharing(cli, locator, device, revision, baseline):
     # No recovery worker. Observe the existing session through its next poll,
     # never reconnect while the operator has sharing disabled.
-    require(cached_locator(True) == locator)
+    recheck_link(locator)
     require(check_scope(cli, device, revision) == baseline)
     try:
         require(cli("connect")["connected"] is True)
@@ -132,7 +137,7 @@ def observe_sharing(cli, locator, device, revision, baseline):
 
 
 def observe_denial(cli, locator, device, revision, baseline):
-    require(cached_locator(True) == locator)
+    recheck_link(locator)
     require(check_scope(cli, device, revision) == baseline)
     try:
         try:
@@ -279,7 +284,7 @@ def restart_bluez(locator):
 
 def physical_cycle(cli, locator, device, revision, baseline, *, reboot=False, suspend=False,
                    adapter_test=False, bluez=False):
-    require(cached_locator(True, allow_unresolved=True) == locator)
+    recheck_link(locator)
     require(check_scope(cli, device, revision) == baseline)
     try:
         require(cli("connect")["connected"] is True)
@@ -382,7 +387,7 @@ def physical_cycle(cli, locator, device, revision, baseline, *, reboot=False, su
 
 
 def poll_before_interruption(cli, locator, device, revision, baseline):
-    require(cached_locator(True) == locator)
+    recheck_link(locator)
     require(check_scope(cli, device, revision) == baseline)
     try:
         require(cli("connect")["connected"] is True)
@@ -412,7 +417,7 @@ def identity(state, empty, observed):
 
 def switch_offline(cli, locator, device, revision, baseline, live):
     if live:
-        require(cached_locator(True) == locator)
+        recheck_link(locator)
         require(check_scope(cli, device, revision) == baseline)
     try:
         if live:
@@ -440,7 +445,7 @@ def switch_offline(cli, locator, device, revision, baseline, live):
                 require(proof[2] == identity(baseline, True, False)[2])
                 if live:
                     time.sleep(2)
-                    require(cached_locator(True) == locator)
+                    recheck_link(locator)
             else:
                 require(proof[2] == original[2])
     finally:
@@ -450,7 +455,7 @@ def switch_offline(cli, locator, device, revision, baseline, live):
 
 def lose_keyring(cli, ring, locator, device, revision, baseline, live):
     if live:
-        require(cached_locator(True) == locator)
+        recheck_link(locator)
         require(check_scope(cli, device, revision) == baseline)
         require(cli("connect")["connected"] is True)
         wait_scan(cli, revision)
@@ -470,7 +475,7 @@ def lose_keyring(cli, ring, locator, device, revision, baseline, live):
         # The locked status deliberately masks readiness. Verify actual MNS
         # teardown via BlueZ while the daemon is still running.
         time.sleep(18)
-        require(cached_locator(True) == locator)
+        recheck_link(locator)
         require(cli("status")["locked"] is True)
 
 
@@ -506,7 +511,7 @@ def validate(root, locator, live, rehearse, restart, recovery, switch, lock):
             if restart and start:
                 flags = ["--validation-recover-once" if automatic else "--validation-reopen"]
             if automatic:
-                require(cached_locator(True) == locator)
+                recheck_link(locator)
             with running(daemon_env, binaries / "tuxtd", *flags,
                          secret=locator if automatic else None) as service:
                 def bound():
@@ -598,7 +603,7 @@ def validate(root, locator, live, rehearse, restart, recovery, switch, lock):
             require(len(header) == 16 and not header.startswith(b"SQLite format 3"))
             if live and restart and start == 0:
                 time.sleep(2)
-                require(cached_locator(True) == locator)
+                recheck_link(locator)
                 print("first_scan_and_teardown=pass", flush=True)
 
     return advanced
@@ -625,15 +630,12 @@ try:
         require(subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "tuxtd"],
                                capture_output=True, timeout=5).returncode == 1)
     cached = live or sys.argv[1] == "--cached-bond"
-    if live and physical:
-        locator = cached_locator(True, allow_unresolved=True, admission=True)
-    else:
-        locator = cached_locator(live) if cached else secrets.token_bytes(6).hex(":").encode()
+    locator = cached_locator(live) if cached else secrets.token_bytes(6).hex(":").encode()
     with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="tuxt-check-") as directory:
         advanced = validate(Path(directory), locator, live, rehearse, restart, recovery, switch, lock)
     if live:
         time.sleep(2)
-        require(cached_locator(True, allow_unresolved=physical) == locator)
+        recheck_link(locator)
 except (Exception, KeyboardInterrupt):
     print("live_check=incomplete" if sys.argv[1].startswith("--live-") else "offline_daemon=incomplete")
     sys.exit(1)

@@ -102,7 +102,9 @@ class Workflow(unittest.TestCase):
                         raise RuntimeError
                 return SimpleNamespace(returncode=0)
             if args[0] == "busctl":
-                snapshots += 1
+                # Extra admission reads must not trigger the simulated power cycle.
+                if starts or not snapshots or physical != "adapter":
+                    snapshots += 1
                 self.assertTrue(cached and kwargs["capture_output"])
                 self.assertEqual(args[-1], "GetManagedObjects")
                 self.assertIn("--auto-start=no", args)
@@ -110,7 +112,15 @@ class Workflow(unittest.TestCase):
                 props = dict(Adapter=radio_path, Paired=True, Bonded=fault != "unbonded",
                              Address=locator, Blocked=fault == "blocked",
                              UUIDs=["00001132-0000-1000-8000-00805f9b34fb"])
-                props.update(Connected=True, ServicesResolved=fault != "unresolved")
+                props.update(Connected=True, ServicesResolved=not (stalled and not physical))
+                if stalled and not physical and snapshots == 2:
+                    if fault == "drop":
+                        props["Connected"] = False
+                    if fault == "invalid_services":
+                        props["ServicesResolved"] = None
+                    if fault == "changed_path":
+                        radio_path = "replacement"
+                        props["Adapter"] = radio_path
                 if physical and snapshots in (3, 4):
                     props["Connected"] = physical in ("suspend", "bluez") or (fault == "bounce" and snapshots == 4)
                     if fault == "wrong_phone":
@@ -195,6 +205,8 @@ class Workflow(unittest.TestCase):
                     "outbox": dict(revision=rev, sequence=sequence, truncated=fault == "partial",
                                    rows=[device] if fault == "pending" else []),
                 }[command]
+            if not physical and fault == "no_map" and command == "status":
+                value["map"] = False
             if denial and command == "status" and "connect" in commands and "pause" not in commands:
                 value.update(map=denial == "access", permission_required=denial in ("handshake", "listing"),
                              denial_stage=denial, gap=denial != "access")
@@ -315,6 +327,14 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(commands.count("outbox"), 4 if lock else 6 if switch else expected)
             if fault in ("existing", "multiple", "blocked", "missing", "unbonded"):
                 self.assertEqual(starts, 0)
+            if stalled and not physical:
+                if fault in ("drop", "switched", "invalid_services", "changed_path"):
+                    self.assertEqual(starts, 0)
+                    self.assertIn("link_readiness=unavailable", output.getvalue())
+                else:
+                    self.assertEqual(output.getvalue().count("discovery_grace=expired"), 1)
+                    self.assertIn("link_readiness=direct_verification_required", output.getvalue())
+                self.assertEqual("map_mns=pass" in output.getvalue(), fault is None)
             if physical == "bluez":
                 self.assertEqual(len(restarts), int(fault not in ("peripheral", "wrong_phone")))
                 if fault:
@@ -376,7 +396,7 @@ class Workflow(unittest.TestCase):
             allowed = {"setup", "status", "save-device", "select-device", "devices", "outbox"}
             if live:
                 allowed.update(("connect", "pause"))
-                attempted = fault in (None, "lost", "denied", "gap", "no_mns", "pause_failed", "lingering")
+                attempted = fault in (None, "lost", "denied", "gap", "no_mns", "no_map", "pause_failed", "lingering")
                 if restart:
                     attempted = 1 if fault in ("changed_ids", "changed", "resume", "empty") else 2
                 if lock or switch or physical or sharing:
@@ -475,8 +495,16 @@ class Workflow(unittest.TestCase):
             with self.subTest(case=case):
                 self.exercise(case, rehearse=True)
 
+    def test_unresolved_admission(self):
+        self.exercise(None, live=True, cached=True, stalled=True, restart=True)
+        self.exercise(None, live=True, cached=True, stalled=True, restart=True, recovery=True)
+        for case in (None, "drop", "switched", "changed_path", "invalid_services",
+                     "no_map", "no_mns", "denied", "gap"):
+            with self.subTest(case=case):
+                self.exercise(case, live=True, cached=True, stalled=True)
+
     def test_receive_only(self):
-        for case in (None, "swap", "unrestricted", "busy", "unresolved", "occupied", "multiple",
+        for case in (None, "swap", "unrestricted", "busy", "occupied", "multiple",
                      "pending", "partial", "switched", "lost", "denied", "gap", "no_mns",
                      "pause_failed", "lingering"):
             with self.subTest(case=case):
@@ -491,6 +519,82 @@ class Workflow(unittest.TestCase):
         for case in (None, "existing", "pending", "partial", "changed", "resume", "online", "plaintext"):
             with self.subTest(case=case):
                 self.exercise(case)
+
+
+class LinkAndMap(unittest.TestCase):
+    def run_check(self, mode, *, resolve_at=None, helper=0):
+        script = "map" if mode == "--folders-only" else "link"
+        path = Path(f"tools/m3-{script}-check.bash")
+        source = path.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        locator = uuid4().bytes[:6].hex(":")
+        clock = reads = attempts = 0
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+            if clock > 60:
+                raise RuntimeError
+
+        def reply(args, **kwargs):
+            nonlocal reads, attempts
+            if args[0] == "busctl":
+                reads += 1
+                self.assertIn("--auto-start=no", args)
+                self.assertEqual(args[-1], "GetManagedObjects")
+                radio = dict(Powered=True, Discovering=False, UUIDs=[])
+                phone = dict(Adapter="radio", Address=locator, Blocked=False, Paired=True, Bonded=True,
+                             UUIDs=["00001132-0000-1000-8000-00805f9b34fb"],
+                             Connected=mode != "--cycle" or reads not in (2, 3),
+                             ServicesResolved=(mode == "--cycle" and reads == 1)
+                             or (resolve_at is not None and clock >= resolve_at))
+                objects = {name: {interface: {k: dict(data=v) for k, v in props.items()}}
+                           for name, interface, props in (("radio", "org.bluez.Adapter1", radio),
+                                                          ("phone", "org.bluez.Device1", phone))}
+                return SimpleNamespace(stdout=json.dumps(dict(type="a{oa{sa{sv}}}", data=[objects])))
+            self.assertEqual(script, "map")
+            if args[0] == "pgrep":
+                return SimpleNamespace(returncode=1)
+            attempts += 1
+            self.assertEqual(args, ["target/debug/examples/m2-inbox-check", mode])
+            self.assertTrue(kwargs["input"] == locator.encode())
+            return SimpleNamespace(returncode=helper)
+
+        output = io.StringIO()
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_uid=123)
+        with (patch.object(sys, "argv", ["-", mode] if mode else ["-"]),
+              patch.object(sys, "path", sys.path.copy()), patch.object(Path, "lstat", return_value=info),
+              patch("os.getuid", return_value=123), patch("os.access", return_value=True),
+              patch("time.monotonic", lambda: clock), patch("time.sleep", sleep),
+              patch.object(subprocess, "run", reply), redirect_stdout(output)):
+            try:
+                exec(compile(source, str(path), "exec"), {})
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        self.assertFalse(locator in output.getvalue())
+        self.assertEqual(code, int(bool(helper)))
+        self.assertEqual(attempts, int(script == "map"))
+        return clock, output.getvalue()
+
+    def test_passive(self):
+        for mode, duration in ((None, 40), ("--cycle", 34)):
+            clock, output = self.run_check(mode)
+            self.assertEqual(clock, duration)
+            self.assertIn("link_readiness=direct_verification_required", output)
+            self.assertNotIn("services_resolved=yes", output)
+
+    def test_delayed_resolution(self):
+        clock, output = self.run_check("--folders-only", resolve_at=4)
+        self.assertEqual(clock, 4)
+        self.assertIn("discovery_grace=resolved", output)
+        self.assertIn("map_inbox_outbox_inbox=pass", output)
+
+    def test_unresolved_profile_proof(self):
+        for error in (0, 14, 15):
+            clock, output = self.run_check("--folders-only", helper=error)
+            self.assertEqual(clock, 30)
+            self.assertIn("discovery_grace=expired", output)
+            self.assertEqual("map_inbox_outbox_inbox=pass" in output, not error)
 
 
 if __name__ == "__main__":

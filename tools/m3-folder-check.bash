@@ -6,4 +6,4 @@ if (( $# != 1 )) || [[ $1 != --folders-only ]]; then
     echo 'folder_check=invalid_invocation'
     exit 2
 fi
-exec /home/exobo/Work/tuxt-messenger/tools/m3-map-check.bash --folders-only
+exec "$(dirname "$0")/m3-map-check.bash" --folders-only
