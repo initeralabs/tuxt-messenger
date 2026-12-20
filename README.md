@@ -1,3 +1,5 @@
+![Tuxt penguin logo and wordmark](assets/brand/tuxt-on-dark-1280x640.png)
+
 # Tuxt Messenger
 
 **Texting for Linux.** Tuxt is an open-source messenger for individual texts through a paired stock iPhone. The phone handles service routing.
