@@ -237,6 +237,23 @@ The installed CLI found the latest direct item exactly once by private
 sender search with both profiles offline. No send, queue entry, pairing
 or retry was performed.
 
+## M4 generic notification retention
+
+On 2026-12-19 PST, after the missed live click, commit
+`0e84050337feb7b68e610a7f5714bc370596a103` stopped requesting transient
+delivery for Private mode. On Omarchy, `bash tools/m4-routing.bash --history`
+used the updated daemon test binary, synthetic conversation data, isolated
+activation and the real notification server. The operator confirmed one
+generic Tuxt entry remained in system history after popup expiry. No phone
+or real message was used. This does not establish activation from history.
+
+The locked workspace passed 266 tests with three ignored. Formatting,
+strict Clippy, debug builds, isolated alert and routing rehearsals and
+offline Arch packaging with strict attribution passed. The rebuilt CLI
+and GUI executables matched the earlier candidate. The updated daemon
+was not installed. The ordinary service test above remains evidence for
+the earlier build only.
+
 ## M4 installed notification routing
 
 On 2026-12-19 a [routing rehearsal](../../tools/m4-routing.bash) on

@@ -30,7 +30,10 @@ candidate on the remote. Revalidate if shipping another revision.
    passed after the approved backup and migration. One authorized direct
    item was stored after GUI exit and found offline. One generic alert
    appeared. The operator missed the click and the transient alert left
-   no history entry. Live activation remains open. The session ended
+   no history entry. The [generic history fix](../research/hardware.md#m4-generic-notification-retention)
+   passed a synthetic alert check on Omarchy. The updated archives are in
+   `target/0e84050/` at the same package version. The original installer
+   pins the older candidate. Live activation remains open. The session ended
    paused with an empty outbox. Keep the packages, encrypted backup and
    existing keyring intact. No repeat is authorized. See the
    [installed procedure](desktop.md#installed-operator-procedure).
