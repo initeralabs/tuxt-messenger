@@ -82,10 +82,13 @@ with MAS instance zero. ANCS stays disabled.
   key without a database blocks setup, including after interrupted creation.
   Preserve the original key and files for recovery. There is no automatic
   reset, backup restoration or passphrase fallback.
-- The daemon compares fresh noninteractive key reads to an in-memory SHA-256
-  fingerprint of the opening key. Failure blocks access until explicit
-  unlock. A 15-second monitor also checks idle sessions and closes locked
-  history after active operations drain. This polling interval and races
+- The daemon serializes noninteractive key checks so concurrent clients
+  don't open overlapping Secret Service sessions. Each check compares a
+  fresh read to an in-memory SHA-256 fingerprint of the opening key.
+  Waiting for other checks and fetching the key share one ten-second
+  deadline. Expiry or failure blocks access until explicit unlock.
+  A 15-second monitor also checks idle sessions and closes locked history
+  after active operations drain. This polling interval and races
   with an operation already on the wire limit instantaneous revocation.
   Secret Service and application memory must be trusted. Never share dumps.
 - The server verifies Unix peer credentials and compares the running peer's

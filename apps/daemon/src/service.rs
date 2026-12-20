@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::{
     runtime::Handle,
     sync::{Mutex, RwLock, mpsc},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 use tuxt_bluetooth::{Event, Outcome, valid_message};
 use tuxt_client::{Error, Method};
@@ -53,6 +53,7 @@ pub struct Service {
     desktop: notifications::Desktop,
     dir: PathBuf,
     vault: Arc<dyn Vault>,
+    vault_check: Mutex<()>,
     phone: Arc<dyn Phone>,
     history: RwLock<Option<(Store, [u8; 32])>>,
     locked: AtomicBool,
@@ -71,6 +72,7 @@ impl Service {
             desktop: notifications::Desktop::new(&dir),
             dir,
             vault,
+            vault_check: Mutex::new(()),
             phone,
             history: RwLock::new(None),
             locked: AtomicBool::new(true),
@@ -144,15 +146,21 @@ impl Service {
     }
 
     async fn check(&self, expected: &[u8; 32]) -> Result<(), Error> {
+        // Concurrent clients can otherwise open overlapping Secret Service
+        // sessions. Serialize checks, never cache a successful key lookup.
+        // Waiting and fetching share one budget, below the 12s pre-PUT guard.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let Ok(_guard) = timeout_at(deadline, self.vault_check.lock()).await else {
+            self.locked.store(true, Ordering::Release);
+            return Err(Error::Locked);
+        };
         if self.locked.load(Ordering::Acquire) {
             return Err(Error::Locked);
         }
-        let current = timeout(
-            Duration::from_secs(10),
-            self.vault.fetch(Mode::Existing, false),
-        )
-        .await;
-        if !matches!(current,Ok(Ok(key)) if crate::keys::tag(&key)==*expected) {
+        let current = timeout_at(deadline, self.vault.fetch(Mode::Existing, false)).await;
+        if Instant::now() >= deadline
+            || !matches!(current, Ok(Ok(key)) if crate::keys::tag(&key) == *expected)
+        {
             self.locked.store(true, Ordering::Release);
         }
         if self.locked.load(Ordering::Acquire) {

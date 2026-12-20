@@ -37,6 +37,11 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 pub(crate) struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    checks: AtomicUsize,
+    slow_checks: AtomicBool,
+    fetching: Notify,
+    active_checks: AtomicUsize,
+    peak_checks: AtomicUsize,
     locked: AtomicBool,
     status: Mutex<Status>,
     connects: AtomicUsize,
@@ -60,6 +65,17 @@ pub(crate) struct Fake {
 #[async_trait]
 impl Vault for Fake {
     async fn fetch(&self, mode: Mode, _interactive: bool) -> tuxt_storage::Result<Key> {
+        if matches!(mode, Mode::Existing) {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            if self.slow_checks.load(Ordering::Acquire) {
+                self.fetching.notify_one();
+                tokio::time::sleep(Duration::from_secs(7)).await;
+            }
+            let active = self.active_checks.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_checks.fetch_max(active, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            self.active_checks.fetch_sub(1, Ordering::SeqCst);
+        }
         if self.locked.load(Ordering::Acquire) {
             return Err(tuxt_storage::Error::Locked);
         }
@@ -301,6 +317,96 @@ async fn two_clients_restart_offline_replay_and_cached_search() {
     ));
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
     server.stop().await;
+}
+
+#[tokio::test]
+async fn overlapping_clients_each_revalidate_the_vault_in_turn() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let before = fake.checks.load(Ordering::SeqCst);
+    let read = || async {
+        server
+            .service
+            .handle(
+                Method::Status,
+                &server.policy,
+                &mut crate::service::Session::default(),
+            )
+            .await
+            .unwrap()
+    };
+    let (a, b) = tokio::join!(read(), read());
+    assert!(a["locked"] == false && b["locked"] == false);
+    assert_eq!(fake.checks.load(Ordering::SeqCst), before + 2);
+    assert_eq!(fake.peak_checks.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn queued_vault_deadline_bounds_shutdown_and_pre_put_guard() {
+    for dispatch in [false, true] {
+        let base = dir();
+        let ready = Arc::new(Notify::new());
+        let fake = Arc::new(Fake {
+            before_guard: Some(ready.clone()),
+            ..Fake::default()
+        });
+        let (server, mut first, mut second) = Harness::start(base.path(), fake.clone()).await;
+        setup(&mut first).await;
+        let start = Arc::new(Notify::new());
+        let gate = start.clone();
+        let queued = tokio::spawn(async move {
+            if dispatch {
+                second.call(send(&token(), &token())).await
+            } else {
+                gate.notified().await;
+                second.call(Method::Status).await
+            }
+        });
+        if dispatch {
+            timeout(Duration::from_secs(5), ready.notified())
+                .await
+                .unwrap();
+        }
+        fake.slow_checks.store(true, Ordering::Release);
+        let leader = tokio::spawn(async move { first.call(Method::Status).await });
+        timeout(Duration::from_secs(5), fake.fetching.notified())
+            .await
+            .unwrap();
+        // Both clients have negotiated. Queue the status request or final
+        // write guard behind a seven-second lookup, then drain the server.
+        tokio::time::pause();
+        start.notify_one();
+        fake.resume.notify_one();
+        timeout(Duration::from_secs(9), fake.fetching.notified())
+            .await
+            .unwrap();
+        let mut stop = Some(server.stop);
+        if !dispatch {
+            stop.take().unwrap().send(()).unwrap();
+        }
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::time::resume();
+        let result = timeout(Duration::from_secs(2), queued)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(leader.await.unwrap().unwrap()["locked"], false);
+        if dispatch {
+            assert_eq!(result["status"], "failed");
+            assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+            stop.take().unwrap().send(()).unwrap();
+        } else {
+            assert_eq!(result["locked"], true);
+        }
+        timeout(Duration::from_secs(2), server.run)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]
