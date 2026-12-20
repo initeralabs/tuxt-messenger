@@ -49,6 +49,8 @@ Carry forward the incomplete inbox and missing phone-composed sends. Continue te
 
 The [GTK4 application](development/m4.md) uses the shared SDK for onboarding, conversations, search, compose, settings and notification activation. The separate `tuxt-gui` package has passed disposable Arch staging. See the [existing-bond check](research/hardware.md#m4-classic-receive-only-check) and [remaining gates](development/m4.md#checkpoint-evidence-and-remaining-gates).
 
+**Future pairing improvement.** After the user confirms the pairing code, prompt them to open Settings → Bluetooth on their iPhone, tap the info button next to the paired computer and enable **Show Notifications** for messaging. Explain that contact sharing is optional.
+
 **Exit when** a new user can pair and text without a terminal, returning users can open cached history offline, and the daemon keeps receiving after GUI exit. Test the two-minute onboarding target, keyboard-only use, narrow tiles and live light/dark Omarchy changes without losing drafts, selection or scroll position.
 
 ## M5 · Complete the Arch release
