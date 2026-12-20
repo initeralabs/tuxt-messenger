@@ -50,8 +50,11 @@ private input and output off chat and command lines.
   fresh scan after restoration passed. A timed follow-up during an active
   session observed callback loss, transport closure and a gap without an
   explicit denial. Sharing is back on and the fresh recovery scan passed.
-- The pairing branch passed 265 workspace tests, the isolated GTK test,
-  formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
+- [PR #6 software validation](m4.md#checkpoint-evidence-and-remaining-gates)
+  passed at `491aba1741ea102fb97c7aa7b56b783b3191d217` with 266 workspace
+  tests and 22 synthetic readiness checks. A late listing refusal now
+  leaves the route paused across restart. The regression used synthetic
+  IPC. Recheck hosted workflows on the exact release candidate.
 - [Integrated first pairing](m4.md#physical-results-on-the-spare-iphone)
   produced one matching comparison and a bond. The separate existing-bond
   retest passed MAP, MNS, empty inbox synchronization and normal shutdown.
