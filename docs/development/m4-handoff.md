@@ -33,6 +33,8 @@ candidate on the remote. Revalidate if shipping another revision.
    offline reopening on `0e84050`. Keep the installed service paused,
    preserve the backup and keyring, and do not repeat the message.
    See the [installed procedure](desktop.md#installed-operator-procedure).
+   The subsequent [desktop wakeup change](desktop.md#opening-a-conversation-promptly)
+   passed synthetic GTK and routing checks only. It is not installed.
 3. **Recommended follow-ups.** After authorization, check wake with selection
    and draft intact, automatic sync without duplicates, then manual pause
    across wake with zero dispatch. Check launcher, automatic keyring access

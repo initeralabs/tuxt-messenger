@@ -271,6 +271,7 @@ pub(crate) mod fixture {
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+    pub static ACTIVATE: AtomicBool = AtomicBool::new(false);
     pub static SYNC_INBOX: AtomicBool = AtomicBool::new(false);
     pub static INBOX_READS: AtomicUsize = AtomicUsize::new(0);
     pub static RELEASE_INBOX: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -404,6 +405,9 @@ pub(crate) mod fixture {
                     }]})
                 }
                 Method::Search { .. } => json!({"truncated":false,"rows":[]}),
+                Method::Desktop { .. } if ACTIVATE.swap(false, SeqCst) => {
+                    json!({"revision":rev,"mode":"private","activation":ADDRESS})
+                }
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
                 Method::History {
                     address,

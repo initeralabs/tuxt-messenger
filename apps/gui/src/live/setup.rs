@@ -145,6 +145,7 @@ impl Live {
         }
         panel.append(&label("Notification previews", "heading"));
         let menu = crate::desktop::start(
+            self.desktop_wake.clone(),
             glib::clone!(
                 #[weak(rename_to=ui)]
                 self,

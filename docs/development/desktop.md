@@ -18,6 +18,23 @@ Only Private mode omits the transient hint. Sender and message previews still re
 
 When the GUI binary is installed alongside the daemon, a notification can offer Open. The daemon listens for the default action matching that notification and service owner for up to ten seconds. At most sixteen listeners can be active. The D-Bus application activation carries no message identity or content. The daemon retains the latest click for up to twenty seconds. The next authorized desktop sync consumes it once, verifies the selected revision and resolves the local message again. Only unambiguous direct messages can return an address. The action cannot select a different phone, unlock storage, create a draft or send a reply.
 
+### Opening a conversation promptly
+
+Classic wakes its desktop sync when the window becomes active and when
+an unlocked snapshot first supplies the selected phone. A single worker
+still serializes requests and renews focus every second. The activation
+must still match the current selection revision and a direct destination.
+
+After the [live installed check](../research/hardware.md#m4-live-installed-notification-activation),
+the isolated GTK fixture measured 1,035 ms before the wakeup change and
+30 ms on the final local run. This times mounting the client through
+finding the direct composer’s Send control with synthetic SDK replies.
+It excludes process startup, real keyring delays and compositor timing.
+Reproduce with the [isolated GTK runner](m4.md#local-checks) and add
+`--nocapture` after `--ignored`. The regression delays periodic renewal
+past the test deadline to verify the event-driven path. The ordinary
+one-second interval is exercised by `bash tools/m4-routing.bash --rehearse`.
+
 ## Evidence
 
 Run `cargo test --locked -p tuxtd notifications` and `cargo test --locked -p tuxtd desktop`. A private D-Bus simulates lock transitions, notification payloads and a click opening a test application. Session tests exercise expiry, device changes, preference persistence and receipt of a synthetic live observation after client exit. See the [installed routing](../research/hardware.md#m4-installed-notification-routing), [lock and history](../research/hardware.md#m4-installed-notification-privacy) and [background receipt](../research/hardware.md#m4-background-receipt-and-offline-search) checks for separate desktop and phone evidence.
