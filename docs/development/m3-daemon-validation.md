@@ -311,7 +311,8 @@ The physical monitor requires a boolean permission flag. Missing or
 malformed flags stop as `status_or_scope`. Only a true flag can produce
 `monitor_stop=permission_required`. When available, `denial_stage` reports
 one of `blocked`, `handshake`, `navigation`, `notifications` or `listing`.
-The stage is available only in validation status. `services_at_stop` is
+The stage is also available to trusted administrative clients in normal
+unlocked v2 status for the selected phone. `services_at_stop` is
 the cache sample taken before that status request. Neither observation
 establishes phone unlock timing or the cause of a refusal.
 

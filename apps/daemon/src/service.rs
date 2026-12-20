@@ -3,8 +3,10 @@ mod notifications;
 mod recovery;
 
 mod devices;
+mod pairing;
 pub(crate) use devices::Session;
 use devices::new_route;
+pub(crate) use pairing::PairPeer;
 use std::{
     path::PathBuf,
     sync::{
@@ -326,6 +328,13 @@ impl Service {
                 "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":gap,
                 "configured":registry.selected.is_some(),
                 "sequence":store.high_water().await.map_err(storage)?});
+                if session.version == 2
+                    && registry.selected.is_some()
+                    && status.permission_required
+                    && let Some(stage) = status.denial_stage()
+                {
+                    value["denial_stage"] = json!(stage);
+                }
                 if let (Some(observed), Some(scope)) = (&self.observed, registry.selected) {
                     value["generation"] = json!(status.generation());
                     value["polled"] = json!(status.polled);
@@ -366,17 +375,26 @@ impl Service {
                 let current = store.registry().await.map_err(storage)?;
                 session.validate(&current, &Method::Discover { scan })?;
                 let devices = found
+                    .devices
                     .into_iter()
                     .map(|device| {
                         let saved = current
                             .routes
                             .iter()
                             .find(|route| route.locator.eq_ignore_ascii_case(&device.locator));
-                        json!({"locator":device.locator,"name":device.name,"paired":device.paired,
-                        "device_id":saved.map(|route|route.scope.device.to_string())})
+                        json!({
+                            "locator": device.locator,
+                            "name": device.name,
+                            "paired": device.paired,
+                            "signal": device.signal,
+                            "phone_class": device.phone_class,
+                            "device_id": saved.map(|route|route.scope.device.to_string())
+                        })
                     })
                     .collect::<Vec<_>>();
-                Ok(json!({"devices":devices,"revision":current.revision}))
+                Ok(
+                    json!({"devices":devices,"revision":current.revision,"incomplete":found.incomplete}),
+                )
             }
             Method::CancelPair { .. } => {
                 let cancel = self.pairing.lock().await.take().ok_or(Error::NotFound)?;
@@ -416,6 +434,7 @@ impl Service {
                 self.check(tag).await?;
                 Ok(session.response(event, revision))
             }
+            Method::PairInteractive { .. } | Method::ConfirmPair { .. } => Err(Error::Expired),
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
             Method::Connect => {
                 if policy.releases_queue(&method) {
@@ -674,16 +693,33 @@ impl Service {
             let _ = self.phone.disconnect().await;
             return Err(storage(e));
         }
-        if !first && let Err(e) = store.set_paused(scope, false).await {
-            let _ = self.phone.disconnect().await;
-            return Err(storage(e));
-        }
+        self.finish_open(store, scope).await?;
         Ok(json!({"connected":true}))
+    }
+
+    // The caller holds the session lock through the final vault check and
+    // this commit. The provider can still lose MAP or refuse the first
+    // listing independently. Check again after the write, before releasing
+    // the lock to recovery or queue dispatch.
+    async fn finish_open(&self, store: &Store, scope: Scope) -> Result<(), Error> {
+        if self.online(scope) {
+            if let Err(e) = store.set_paused(scope, false).await {
+                let _ = self.phone.disconnect().await;
+                return Err(storage(e));
+            }
+            if self.online(scope) {
+                return Ok(());
+            }
+        }
+        let paused = store.set_paused(scope, true).await;
+        let _ = self.phone.disconnect().await;
+        paused.map_err(storage)?;
+        Err(Error::Offline)
     }
 
     fn online(&self, scope: Scope) -> bool {
         let status = self.phone.status();
-        status.map && status.scope == Some(scope)
+        status.map && !status.permission_required && status.scope == Some(scope)
     }
 
     async fn send(

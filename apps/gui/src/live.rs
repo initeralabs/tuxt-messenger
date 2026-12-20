@@ -7,6 +7,7 @@ use tuxt_client::{Cursor, Error, Method};
 
 mod compose;
 mod keys;
+mod pairing;
 mod setup;
 
 fn clear(container: &Box) {
@@ -69,6 +70,7 @@ pub struct Live {
     detail: Box,
     status: Label,
     notice: Label,
+    access: Label,
     back: Button,
     rail: Button,
     collapsed: Cell<bool>,
@@ -128,6 +130,13 @@ impl Live {
         pane.append(&detail);
         let split = panes(&sidebar, &pane);
         root.append(&split);
+        // Keep access guidance independent of pending submission receipts.
+        let access = wrapped("", "body");
+        access.add_css_class("error");
+        access.set_visible(false);
+        access.set_margin_start(12);
+        access.set_margin_end(12);
+        root.append(&access);
         let notice = wrapped("", "body");
         notice.set_visible(false);
         notice.set_margin_start(12);
@@ -144,6 +153,7 @@ impl Live {
             detail,
             status,
             notice,
+            access,
             back,
             rail,
             collapsed: Cell::default(),
@@ -342,6 +352,8 @@ impl Live {
     }
 
     fn clear_view(&self) {
+        self.access.set_visible(false);
+        self.access.set_text("");
         self.open_result.set(false);
         self.selection.set(self.selection.get() + 1);
         self.data.take();
@@ -1178,14 +1190,57 @@ pub(super) fn exercise() {
             .as_ref()
             .is_some_and(|w| find(w.upcast_ref(), label).is_some())
     };
-    wait_for(|| dialog_has("Fixture · New\nTest"));
-    click("Fixture · New\nTest");
+    let choice = "Phone · Unpaired · Signal detected\nFixture\nTest";
+    wait_for(|| dialog_has(choice));
+    let summary = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
+        .and_then(|widget| widget.first_child())
+        .and_downcast::<Label>();
+    assert!(summary.is_some_and(|label| label.text().contains("incomplete")));
+    assert!(dialog_has(
+        "Device · Unpaired · Signal unknown\nOther\nTest"
+    ));
+    assert!(dialog_has(
+        "Device · Paired · Signal unknown\nSaved\nName unavailable"
+    ));
+    assert_eq!(REVISION.load(SeqCst), 2);
+    click(choice);
     wait_for(|| ui.current(3) && dialog_has("Pair or reuse and connect"));
     assert_eq!(PAIRS.load(SeqCst), 0);
     click("Pair or reuse and connect");
-    wait_for(|| PAIRS.load(SeqCst) == 1);
+    wait_for(|| dialog_has("Codes match"));
+    let focus = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
+        .and_then(|widget| widget.first_child())
+        .and_downcast::<Label>()
+        .unwrap();
+    assert!(focus.text().as_str() == format!("{:06}", 7));
     click("Cancel pairing");
     wait_for(|| STOP_PAIR.load(SeqCst) == 1 && !ui.busy.get());
+    assert!(focus.text().is_empty());
+    let start = || ui.connect(3, Some("Fixture".into()));
+    start();
+    wait_for(|| dialog_has("Codes match"));
+    ui.close_dialog();
+    wait_for(|| STOP_PAIR.load(SeqCst) == 2 && !ui.busy.get());
+    assert_eq!(APPROVALS.load(SeqCst), 0);
+    start();
+    wait_for(|| dialog_has("Codes match"));
+    click("Codes match");
+    wait_for(|| APPROVALS.load(SeqCst) == 1 && !ui.busy.get());
+    for attempt in [4, 5] {
+        start();
+        wait_for(|| PAIRS.load(SeqCst) == attempt && !ui.busy.get());
+    }
+    assert_eq!(APPROVALS.load(SeqCst), 1);
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    ACCESS_DENIED.store(true, SeqCst);
+    ui.refresh();
+    wait_for(|| ui.access.is_visible() && ui.access.text().contains("notification registration"));
+    assert!(ui.access.text().contains("Show Notifications"));
+    assert!(ui.access.text().contains("Paired"));
+    ACCESS_DENIED.store(false, SeqCst);
+    ui.refresh();
+    wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
+    assert_eq!(PAIRS.load(SeqCst), 5);
     ui.close_dialog();
     ui.show_list();
     ui.search.set_text("group");
@@ -1203,4 +1258,40 @@ pub(super) fn exercise() {
     assert!(ui.target.borrow().is_none());
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     window.close();
+
+    drop(ui);
+    drop(window);
+    // A fresh window must keep processing GTK events while the worker waits
+    // for history, and close without waiting on a second read or its watch.
+    SYNC_INBOX.store(true, SeqCst);
+    let inbox = gtk::Window::builder().title("Interaction").build();
+    let screen = Live::mount(&inbox);
+    inbox.present();
+    wait_for(|| inbox.is_mapped() && INBOX_READS.load(SeqCst) == 1);
+    let responsive = Rc::new(Cell::new(false));
+    let tick = responsive.clone();
+    glib::idle_add_local_once(move || tick.set(true));
+    wait_for(|| responsive.get());
+    RELEASE_INBOX.notify_one();
+    wait_for(|| screen.data.borrow().is_some());
+    assert_eq!(screen.list.observe_children().n_items(), 100);
+    screen
+        .list
+        .first_child()
+        .and_downcast::<Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(screen.rows.borrow().len(), 1);
+    screen.refresh();
+    wait_for(|| INBOX_READS.load(SeqCst) == 2);
+    let weak = Rc::downgrade(&screen);
+    inbox.close();
+    assert!(!inbox.is_mapped());
+    drop(screen);
+    drop(inbox);
+    wait_for(|| weak.upgrade().is_none());
+    SYNC_INBOX.store(false, SeqCst);
+    RELEASE_INBOX.notify_one();
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    assert_eq!(PAIRS.load(SeqCst), 5);
 }

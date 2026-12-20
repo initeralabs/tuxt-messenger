@@ -31,9 +31,11 @@ remains read-only. Trusted directory ancestors and a trusted user session
 are essential.
 
 `devices.discover` with `scan=false` lists existing unblocked bonds.
-An explicit scan also includes cached and nearby candidates. BlueZ
-discovery runs for up to six seconds, with a 15-second overall deadline
-and at most 256 candidates examined. This list can include other devices.
+An explicit scan requests a 20-second Classic inquiry. The provider
+deadline is 35 seconds for a scan and 15 seconds for the passive list.
+Tuxt checks at most 256 devices from the final snapshot, prioritizing
+addresses absent from the initial cache. The reply marks truncated or
+partially unreadable lists as incomplete. Other devices may appear.
 Treat remote names as untrusted display data. Verify the phone and matching
 agent codes before pairing. Saving and selecting a route leaves it paused.
 Explicit Pair accepts only a matching locator on the selected route or
@@ -42,7 +44,17 @@ resume the queue. Connect and background recovery only reuse a bond.
 Do not attach a replacement phone to an old route based on a matching
 locator. Check the selected phone and queue before any resume.
 
-A second v2 socket can request cancellation of an in-progress explicit
+The GUI uses a dedicated v2 admin connection for [interactive pairing](cli.md).
+Only the saved, selected locator at the reviewed revision is eligible.
+The daemon serializes the opening with dispatch, holds the selection
+stable and persists a pause before requesting the provider. It checks
+the vault and peer again before revealing a challenge, approving it and
+resuming. Shutdown, lost ownership and failed comparison leave the route
+paused. A completed connection can win a race with late cancellation.
+Check both connection and bond state after interruption. No prompt is
+stored or broadcast. Validation modes and integrations have no access.
+
+For the legacy CLI flow a second v2 socket can cancel an explicit
 Pair at its current selection revision. The daemon discards the opening
 attempt and pauses the saved route when cancellation wins. Dropping an
 active BlueZ pairing request asks BlueZ to cancel. A completed bond
@@ -60,9 +72,18 @@ subsequent starts it attempts to open existing history without prompting.
 Connecting a phone is explicit. No systemd unit or package is installed.
 
 Use the [private CLI procedure](cli.md) for setup and operation. If the
-first MAP connection is denied, keep the daemon running, check Show
-Notifications on the phone and repeat pairing with the same locator after
-permission is granted. Once configured, use connect to reuse the bond.
+first MAP connection is denied, preserve the bond. Check Show Notifications
+on the verified phone privately. Review the selection and outbox before
+any explicit reconnect. If the CLI did not save the route, save and select
+the existing bond first. Use Connect to reuse it.
+
+Unlocked v2 status for an administrative client can include a fixed
+`denial_stage` for the selected phone while `permission_required` is true.
+Status-only integrations get the permission flag alone. The stage is a
+current observation and can be absent after restart. See the
+[M4 diagnostic guide](m4.md#interactive-pairing-validation) for receive
+stages. For `submission`, inspect the original receipt before taking
+any action. A refusal does not establish the outcome of a send.
 Changing phones, resetting the store and replacing a lost bond require
 separate recovery work. The first implementation assumes a single store
 with MAS instance zero. ANCS stays disabled.

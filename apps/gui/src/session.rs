@@ -271,6 +271,10 @@ pub(crate) mod fixture {
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+    pub static SYNC_INBOX: AtomicBool = AtomicBool::new(false);
+    pub static INBOX_READS: AtomicUsize = AtomicUsize::new(0);
+    pub static RELEASE_INBOX: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    pub static ACCESS_DENIED: AtomicBool = AtomicBool::new(false);
     pub static DOWN: AtomicBool = AtomicBool::new(false);
     pub static EXPIRE_LIST: AtomicBool = AtomicBool::new(false);
     pub static EXPIRE_THREAD: AtomicBool = AtomicBool::new(false);
@@ -281,6 +285,7 @@ pub(crate) mod fixture {
     pub static SEARCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     pub static SEARCH_STARTED: AtomicBool = AtomicBool::new(false);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
+    pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
     pub static REVISION: AtomicUsize = AtomicUsize::new(1);
     static IMPORTED: AtomicUsize = AtomicUsize::new(0);
@@ -297,10 +302,18 @@ pub(crate) mod fixture {
             let rev = REVISION.load(SeqCst);
             let result = match request.method {
                 Method::Hello { .. } => json!({"version":tuxt_client::VERSION,"revision":rev}),
+                Method::Status if ACCESS_DENIED.load(SeqCst) => json!({
+                    "locked":false,"revision":rev,"sequence":0,"paused":true,
+                    "paired":true,"permission_required":true,"denial_stage":"notifications"
+                }),
                 Method::Status => json!({"locked":false,"revision":rev,"sequence":0,"paused":true}),
                 Method::Devices if rev == 2 => json!({"revision":rev,"devices":[]}),
                 Method::Discover { scan: true } if rev == 2 => {
-                    json!({"revision":rev,"devices":[{"name":"Test","locator":"Fixture","paired":false,"device_id":null}]})
+                    json!({"revision":rev,"incomplete":true,"devices":[
+                        {"name":"Test","locator":"Fixture","paired":false,"signal":true,"phone_class":true,"device_id":null},
+                        {"name":"Test","locator":"Other","paired":false,"signal":false,"device_id":null},
+                        {"name":"","locator":"Saved","paired":true,"device_id":null}
+                    ]})
                 }
                 Method::SaveDevice { locator } if locator == "Fixture" && rev == 2 => {
                     json!({"revision":rev,"device_id":ID})
@@ -315,18 +328,42 @@ pub(crate) mod fixture {
                 Method::Outbox { revision: 3, .. } => {
                     json!({"revision":3,"sequence":0,"truncated":false,"rows":[]})
                 }
-                Method::Pair { locator } if rev == 3 && locator == "Fixture" => {
-                    PAIRS.fetch_add(1, SeqCst);
-                    while STOP_PAIR.load(SeqCst) == 0 {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                Method::PairInteractive {
+                    locator,
+                    revision: 3,
+                } if rev == 3 && locator == "Fixture" => {
+                    let attempt = PAIRS.fetch_add(1, SeqCst);
+                    if attempt == 3 {
+                        return;
                     }
-                    let _ = tuxt_client::write_response(&mut peer, request.id, Err(Error::Offline))
-                        .await;
-                    return;
-                }
-                Method::CancelPair { revision: 3 } => {
-                    STOP_PAIR.fetch_add(1, SeqCst);
-                    json!({"revision":3,"cancellation_requested":true})
+                    if attempt == 4 {
+                        json!({"revision":3,"connected":true})
+                    } else {
+                        let challenge = uuid::Uuid::now_v7().to_string();
+                        let prompt =
+                            json!({"revision":3,"challenge":challenge,"code":format!("{:06}",7)});
+                        if tuxt_client::write_response(&mut peer, request.id, Ok(prompt))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if let Ok(reply) = tuxt_client::read_request(&mut peer).await {
+                            if matches!(reply.method,Method::ConfirmPair{revision:3,approve:true,challenge:ref token} if *token==challenge)
+                            {
+                                APPROVALS.fetch_add(1, SeqCst);
+                                let _ = tuxt_client::write_response(
+                                    &mut peer,
+                                    reply.id,
+                                    Ok(json!({"revision":3,"connected":true})),
+                                )
+                                .await;
+                            }
+                        } else {
+                            STOP_PAIR.fetch_add(1, SeqCst);
+                        }
+                        return;
+                    }
                 }
                 Method::Devices => {
                     json!({"revision":rev,"devices":[{"device_id":ID,"selected":true}]})
@@ -374,6 +411,20 @@ pub(crate) mod fixture {
                         "text":"demo","ambiguous":false,"suspected_group":false
                     })).collect::<Vec<_>>();
                     json!({"revision":rev,"sequence":0,"truncated":true,"rows":rows})
+                }
+                Method::History { address: None, .. } if SYNC_INBOX.load(SeqCst) => {
+                    INBOX_READS.fetch_add(1, SeqCst);
+                    RELEASE_INBOX.notified().await;
+                    let rows = (1..=100)
+                        .map(|i| {
+                            json!({
+                                "message_id":format!("00000000-0000-4000-8000-{i:012}"),
+                                "status":"ambiguous","held":false,"read_only":true,"address":null,"text":"demo",
+                                "ambiguous":true,"suspected_group":false
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"revision":rev,"sequence":0,"truncated":false,"rows":rows})
                 }
                 Method::History { .. } => {
                     json!({"revision":rev,"sequence":0,"truncated":false,"rows":[{

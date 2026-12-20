@@ -39,7 +39,7 @@ private input and output off chat and command lines.
   before following step 27 of the [daemon guide](m3-daemon-validation.md).
 - [Selection and key loss](../research/hardware.md#m4-device-selection-and-keyring-loss)
   passed with one real phone, a synthetic offline selection and a separate
-  disposable keyring test. Two physical phones remain untested on M4.
+  disposable keyring test. Switching between two physical phones remains untested.
 - [Installed GUI restart](../research/hardware.md#m4-installed-gui-during-service-restart)
   initially required Refresh. The updated GUI automatically recovered
   in a headless systemd check and the [installed retest](../research/hardware.md#installed-automatic-recovery-retest).
@@ -50,10 +50,18 @@ private input and output off chat and command lines.
   fresh scan after restoration passed. A timed follow-up during an active
   session observed callback loss, transport closure and a gap without an
   explicit denial. Sharing is back on and the fresh recovery scan passed.
-- The local branch passed 248 workspace tests, the isolated GTK test,
-  formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
-- First pairing remains deferred pending an unpaired test phone. Preserve
-  the existing bond. [Orca](../research/hardware.md#m4-orca-and-keyboard-check) and
+- [PR #6 software validation](m4.md#checkpoint-evidence-and-remaining-gates)
+  passed at `491aba1741ea102fb97c7aa7b56b783b3191d217` with 266 workspace
+  tests and 22 synthetic readiness checks. A late listing refusal now
+  leaves the route paused across restart. The regression used synthetic
+  IPC. Recheck hosted workflows on the exact release candidate.
+- [Integrated first pairing](m4.md#physical-results-on-the-spare-iphone)
+  produced one matching comparison and a bond. The separate existing-bond
+  retest passed MAP, MNS, empty inbox synchronization and normal shutdown.
+  Preserve the spare’s bond. First-run composer timing, spoken confirmation
+  and other [independent checks](m4.md#remaining-independent-acceptance)
+  remain open.
+- [Orca](../research/hardware.md#m4-orca-and-keyboard-check) and
   [installed theme switching](../research/hardware.md#m4-installed-omarchy-themes)
   passed with synthetic data. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
   passed on a private activation bus with synthetic threads. [Installed notification history
@@ -77,7 +85,7 @@ on the following login.
 
 Cleanup was verified. The test user, group, home, runtime, packages, unit,
 launcher and activation files were absent. No Tuxt process remained.
-Formatting, strict Clippy, the three debug builds and 248 locked workspace
+At the time of the login check, formatting, strict Clippy, the three debug builds and 248 locked workspace
 tests passed. The GTK interaction test and two operator tests ran separately on isolated desktops.
 
 Two [headless graphical password logins](m4.md#headless-graphical-password-login)

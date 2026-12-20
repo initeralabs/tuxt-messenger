@@ -72,6 +72,14 @@ pub enum Method {
     SaveDevice { locator: String },
     #[serde(rename = "devices.select")]
     SelectDevice { device_id: String, revision: i64 },
+    #[serde(rename = "devices.pair_interactive")]
+    PairInteractive { locator: String, revision: i64 },
+    #[serde(rename = "devices.confirm_pair")]
+    ConfirmPair {
+        revision: i64,
+        challenge: String,
+        approve: bool,
+    },
     #[serde(rename = "devices.pair")]
     Pair { locator: String },
     #[serde(rename = "devices.connect")]
@@ -383,7 +391,9 @@ enum WatchReply {
     Event(#[serde(deserialize_with = "unique_fields")] serde_json::Map<String, Value>),
 }
 
-async fn read_watch(stream: &mut (impl AsyncRead + Unpin)) -> Result<Response, Error> {
+async fn read_unique_object_or_null(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> Result<Response, Error> {
     match read::<Response<WatchReply>>(stream).await? {
         Response::Success {
             jsonrpc,
@@ -619,6 +629,63 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         Ok(client)
     }
 
+    /// Own the socket for one attempt. Dropping this future cancels the
+    /// exchange. An interrupted reply cannot establish whether a bond exists.
+    pub async fn pair_interactive<F: Future<Output = bool>>(
+        mut self,
+        revision: i64,
+        locator: String,
+        decide: impl FnOnce(String) -> F,
+    ) -> Result<(), Error> {
+        let mut result = self
+            .call(Method::PairInteractive { revision, locator })
+            .await?;
+        if result["revision"] != revision {
+            return Err(Error::Expired);
+        }
+        if result.get("challenge").is_some() {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Prompt {
+                revision: i64,
+                challenge: String,
+                code: String,
+            }
+            let prompt: Prompt = serde_json::from_value(result).map_err(|_| Error::Invalid)?;
+            if prompt.revision != revision
+                || !valid_id(&prompt.challenge)
+                || prompt.code.len() != 6
+                || !prompt.code.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(Error::Invalid);
+            }
+            let stream = self.stream.as_mut().ok_or(Error::Io)?;
+            let approve = tokio::select! {
+                biased;
+                _ = stream.read_u8() => return Err(Error::Expired),
+                _ = tokio::time::sleep(Duration::from_secs(30)) => return Err(Error::Expired),
+                decision = decide(prompt.code) => decision,
+            };
+            result = self
+                .call(Method::ConfirmPair {
+                    revision,
+                    challenge: prompt.challenge,
+                    approve,
+                })
+                .await?;
+            if !approve {
+                return Err(Error::Offline);
+            }
+        }
+        if result["revision"] != revision
+            || result["connected"] != true
+            || result.as_object().is_none_or(|v| v.len() != 2)
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     /// Interruption, timeouts and malformed responses discard the connection.
     /// Delivery is uncertain after losing a response. Never resend automatically.
     pub async fn call(&mut self, method: Method) -> Result<Value, Error> {
@@ -652,6 +719,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             Method::WatchScoped { after, revision } => Some((after, Some(revision))),
             _ => None,
         };
+        let pairing = matches!(
+            method,
+            Method::PairInteractive { .. } | Method::ConfirmPair { .. }
+        );
         let interrupted = |error| if sending { Error::Uncertain } else { error };
         let response: Response = timeout(TIMEOUT, async {
             write(
@@ -667,8 +738,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 read_receipt(&mut stream, kind).await
             } else if let Some((revision, sequence, kind)) = page {
                 read_page(&mut stream, revision, sequence, kind).await
-            } else if cursor.is_some() {
-                read_watch(&mut stream).await
+            } else if cursor.is_some() || pairing {
+                read_unique_object_or_null(&mut stream).await
             } else {
                 read(&mut stream).await
             }
@@ -709,6 +780,44 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn interactive_prompts_reject_malformed_stale_and_expired_data() {
+        let challenge = uuid::Uuid::from_u128(1).to_string();
+        let code = format!("{:06}", 7);
+        for reply in [
+            json!({"revision":1,"challenge":challenge,"code":code}),
+            json!({"revision":2,"challenge":challenge,"code":"invalid"}),
+            json!({"revision":2,"challenge":challenge,"code":code,"connected":true}),
+            json!({"revision":2,"challenge":"","code":code}),
+            json!({"revision":2,"challenge":challenge,"code":code}),
+        ] {
+            let valid = reply["revision"] == 2
+                && reply["challenge"] == challenge
+                && reply["code"] == code
+                && reply.get("connected").is_none();
+            let (local, mut peer) = tokio::io::duplex(512);
+            let server = tokio::spawn(async move {
+                let request = read_request(&mut peer).await.unwrap();
+                write_response(&mut peer, request.id, Ok(reply))
+                    .await
+                    .unwrap();
+                assert!(read_request(&mut peer).await.is_err());
+            });
+            let sdk = Client {
+                stream: Some(local),
+                next: 1,
+            };
+            let result = sdk
+                .pair_interactive(2, String::new(), |_| async {
+                    assert!(valid);
+                    std::future::pending().await
+                })
+                .await;
+            assert!(matches!(result, Err(Error::Expired | Error::Invalid)));
+            server.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn malformed_and_oversized_frames_are_rejected() {

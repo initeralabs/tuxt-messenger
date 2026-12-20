@@ -1,81 +1,319 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use bluer::AdapterEvent;
-use futures::StreamExt;
+use bluer::{AdapterEvent, AddressType, DiscoveryFilter, DiscoveryTransport};
+use futures::{Stream, StreamExt, stream};
+use std::collections::BTreeSet;
 
-/// Private onboarding candidate. A name or locator is never proof of ownership.
+const INQUIRY: Duration = Duration::from_secs(20);
+const MAX_DEVICES: usize = 256;
+
+/// Private onboarding candidate. No hint is proof of ownership.
 pub struct Candidate {
     pub locator: String,
     pub name: String,
     pub paired: bool,
+    pub signal: bool,
+    pub phone_class: bool,
 }
 
-pub async fn candidates(scan: bool) -> Result<Vec<Candidate>> {
-    timeout(Duration::from_secs(15), enumerate(scan))
+pub struct Discovery {
+    pub devices: Vec<Candidate>,
+    pub incomplete: bool,
+}
+
+pub async fn candidates(scan: bool) -> Result<Discovery> {
+    let seconds = if scan { 35 } else { 15 };
+    timeout(Duration::from_secs(seconds), enumerate(scan))
         .await
         .map_err(|_| Error)?
 }
 
-async fn enumerate(scan: bool) -> Result<Vec<Candidate>> {
+fn classic_filter() -> DiscoveryFilter {
+    // MAP uses Classic. Do not require a service UUID before bonding.
+    DiscoveryFilter {
+        transport: DiscoveryTransport::BrEdr,
+        ..Default::default()
+    }
+}
+
+async fn enumerate(scan: bool) -> Result<Discovery> {
     let session = bluer::Session::new().await.map_err(|_| Error)?;
     let adapter = session.default_adapter().await.map_err(|_| Error)?;
-    let mut addresses = adapter.device_addresses().await.map_err(|_| Error)?;
-    // Keep the discovery session alive until transient device properties are read.
-    let discovery = if scan {
-        if !adapter.is_powered().await.map_err(|_| Error)? {
-            return Err(Error);
-        }
-        Some(adapter.discover_devices().await.map_err(|_| Error)?)
-    } else {
-        None
-    };
+    let known = adapter.device_addresses().await.map_err(|_| Error)?;
+    if !scan {
+        return Ok(inspect(&adapter, known, None).await);
+    }
+    if !adapter.is_powered().await.map_err(|_| Error)? {
+        return Err(Error);
+    }
+    adapter
+        .set_discovery_filter(classic_filter())
+        .await
+        .map_err(|_| Error)?;
+    let discovery = adapter.discover_devices().await.map_err(|_| Error)?;
     tokio::pin!(discovery);
-    if let Some(mut events) = discovery.as_mut().as_pin_mut() {
-        let _ = timeout(Duration::from_secs(6), async {
-            while addresses.len() < 256 {
-                match events.next().await {
-                    Some(AdapterEvent::DeviceAdded(address)) if !addresses.contains(&address) => {
-                        addresses.push(address)
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
+    // bluer replays its cache first. Drain events for the full inquiry even
+    // when the cache is full. Keep the session alive through property reads.
+    wait_for_inquiry(&mut discovery).await?;
+    let current = adapter.device_addresses().await.map_err(|_| Error)?;
+    Ok(inspect(&adapter, current, Some(known.into_iter().collect())).await)
+}
+
+async fn wait_for_inquiry(events: &mut (impl Stream<Item = AdapterEvent> + Unpin)) -> Result<()> {
+    let deadline = tokio::time::sleep(INQUIRY);
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut deadline => return Ok(()),
+            event = events.next() => {
+                // An ended stream means BlueZ stopped discovery or removed the adapter.
+                event.ok_or(Error)?;
             }
-        })
-        .await;
-    }
-    let mut results = Vec::new();
-    for address in addresses.into_iter().take(256) {
-        let Ok(device) = adapter.device(address) else {
-            continue;
-        };
-        let Ok(paired) = device.is_paired().await else {
-            continue;
-        };
-        if (!paired && !scan) || device.is_blocked().await.unwrap_or(true) {
-            continue;
         }
-        let name = device.alias().await.unwrap_or_default();
-        results.push(Candidate {
-            locator: address.to_string(),
-            name: display_name(&name),
-            paired,
-        });
     }
-    results.sort_by_key(|candidate| !candidate.paired);
-    Ok(results)
 }
 
-fn display_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        .take(96)
-        .collect()
+fn prioritize(
+    mut current: Vec<Address>,
+    known: Option<&BTreeSet<Address>>,
+) -> (Vec<Address>, bool) {
+    current.sort_unstable();
+    current.dedup();
+    if let Some(known) = known {
+        current.sort_by_key(|addr| known.contains(addr));
+    }
+    let truncated = current.len() > MAX_DEVICES;
+    current.truncate(MAX_DEVICES);
+    (current, truncated)
 }
 
-#[test]
-fn aliases_are_bounded_single_line_and_cannot_override_direction() {
-    assert!(display_name("a\n\u{202e}b") == "ab");
-    assert!(display_name(&"a".repeat(100)).len() == 96);
+async fn inspect(
+    adapter: &bluer::Adapter,
+    current: Vec<Address>,
+    known: Option<BTreeSet<Address>>,
+) -> Discovery {
+    let scan = known.is_some();
+    let (addresses, truncated) = prioritize(current, known.as_ref());
+    let reads = stream::iter(addresses)
+        .map(|address| async move {
+            timeout(
+                Duration::from_secs(2),
+                read_candidate(adapter, address, scan),
+            )
+            .await
+            .unwrap_or(Err(Error))
+        })
+        .buffer_unordered(8);
+    collect_candidates(reads, truncated).await
+}
+
+// Preserve usable results if another device disappears or stalls. Reserve
+// time inside the overall deadline to report that the snapshot is partial.
+async fn collect_candidates(
+    mut reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
+    mut incomplete: bool,
+) -> Discovery {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut devices = Vec::new();
+    loop {
+        match tokio::time::timeout_at(deadline, reads.next()).await {
+            Ok(Some(Ok(Some(candidate)))) => devices.push(candidate),
+            Ok(Some(Ok(None))) => (),
+            Ok(Some(Err(_))) => incomplete = true,
+            Ok(None) => break,
+            Err(_) => {
+                incomplete = true;
+                break;
+            }
+        }
+    }
+    // Make equally ranked results independent of D-Bus response order.
+    devices.sort_by(|a, b| {
+        let rank = |d: &Candidate| (d.paired, !d.signal, !d.phone_class, d.name.is_empty());
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.locator.cmp(&b.locator))
+    });
+    Discovery {
+        devices,
+        incomplete,
+    }
+}
+
+fn eligible(scan: bool, paired: bool, blocked: bool, kind: Option<AddressType>) -> bool {
+    !blocked && (paired || (scan && kind != Some(AddressType::LeRandom)))
+}
+
+async fn read_candidate(
+    adapter: &bluer::Adapter,
+    address: Address,
+    scan: bool,
+) -> Result<Option<Candidate>> {
+    let device = adapter.device(address).map_err(|_| Error)?;
+    let paired = device.is_paired().await.map_err(|_| Error)?;
+    if !scan && !paired {
+        return Ok(None);
+    }
+    let blocked = device.is_blocked().await.map_err(|_| Error)?;
+    // A merged BlueZ scan can include random LE addresses. Public addresses
+    // include dual-mode phones. Missing optional hints do not exclude them.
+    let kind = if paired {
+        None
+    } else {
+        device.address_type().await.ok()
+    };
+    if !eligible(scan, paired, blocked, kind) {
+        return Ok(None);
+    }
+    let (name, alias, class, signal) =
+        tokio::join!(device.name(), device.alias(), device.class(), async {
+            scan && device.rssi().await.ok().flatten().is_some()
+        });
+    let name = name.ok().flatten();
+    let alias = alias.ok();
+    let (preferred, fallback) = if paired { (alias, name) } else { (name, alias) };
+    Ok(Some(Candidate {
+        locator: address.to_string(),
+        name: display_name(address, preferred, fallback),
+        paired,
+        signal,
+        phone_class: phone_class(class.ok().flatten()),
+    }))
+}
+
+// The major class in bits 8..12 is a display hint, never an admission rule.
+fn phone_class(class: Option<u32>) -> bool {
+    class.is_some_and(|value| (value >> 8) & 0x1f == 2)
+}
+
+fn display_name(address: Address, preferred: Option<String>, fallback: Option<String>) -> String {
+    let locator = address.to_string();
+    [preferred, fallback]
+        .into_iter()
+        .flatten()
+        .map(|text| {
+            let clean: String = text
+                .chars()
+                .filter(|c| {
+                    !c.is_control()
+                        && !matches!(
+                            c,
+                            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                                | '\u{2066}'..='\u{2069}'
+                        )
+                })
+                .collect();
+            clean.trim().chars().take(96).collect::<String>()
+        })
+        .find(|s| !s.is_empty() && !s.replace('-', ":").eq_ignore_ascii_case(&locator))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn full_cache_does_not_end_inquiry_before_late_device() {
+        let cached: Vec<_> = (0..=255).map(|i| Address([1, 0, 0, 0, 0, i])).collect();
+        let late = Address([2; 6]);
+        let mut after = cached.clone();
+        let delayed = stream::once(async {
+            tokio::time::sleep(Duration::from_secs(14)).await;
+            after.push(late);
+            AdapterEvent::DeviceAdded(late)
+        });
+        let start = tokio::time::Instant::now();
+        {
+            let events = stream::iter(cached.iter().copied().map(AdapterEvent::DeviceAdded))
+                .chain(delayed)
+                .chain(stream::pending());
+            tokio::pin!(events);
+            wait_for_inquiry(&mut events).await.unwrap();
+        }
+        assert_eq!(start.elapsed(), INQUIRY);
+        let (ordered, partial) = prioritize(after, Some(&cached.into_iter().collect()));
+        assert!(partial && ordered.len() == MAX_DEVICES && ordered[0] == late);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_and_missing_properties_preserve_distinct_choices() {
+        let fixture = |locator: &str, signal, phone_class| {
+            Ok(Some(Candidate {
+                locator: locator.into(),
+                name: "Same".into(),
+                paired: false,
+                signal,
+                phone_class,
+            }))
+        };
+        let reads = stream::iter([
+            fixture("cached", false, true),
+            Ok(None),
+            fixture("unknown", true, false),
+            fixture("phone", true, true),
+        ])
+        .chain(stream::pending());
+        let found = collect_candidates(reads, false).await;
+        assert!(found.incomplete);
+        let order: Vec<_> = found.devices.iter().map(|d| d.locator.as_str()).collect();
+        assert!(order == ["phone", "unknown", "cached"]);
+        assert!(
+            collect_candidates(stream::iter([Err(Error)]), false)
+                .await
+                .incomplete
+        );
+        assert!(
+            !collect_candidates(stream::iter([Ok(None)]), false)
+                .await
+                .incomplete
+        );
+    }
+
+    #[tokio::test]
+    async fn interruption_is_not_an_empty_scan() {
+        assert!(wait_for_inquiry(&mut stream::empty()).await.is_err());
+    }
+
+    #[test]
+    fn final_snapshot_drops_removed_devices_and_deduplicates() {
+        let a = Address([1; 6]);
+        let b = Address([2; 6]);
+        let (result, partial) = prioritize(vec![b, b], Some(&BTreeSet::from([a])));
+        assert!(!partial && result == [b]);
+    }
+
+    #[test]
+    fn classic_inquiry_keeps_unknown_and_dual_mode_devices_and_passive_bonds() {
+        assert!(phone_class(Some(0x5a020c)));
+        assert!(!phone_class(Some(0x5a010c)) && !phone_class(None));
+        let filter = classic_filter();
+        assert!(filter.transport == DiscoveryTransport::BrEdr && filter.uuids.is_empty());
+        for kind in [None, Some(AddressType::BrEdr), Some(AddressType::LePublic)] {
+            assert!(eligible(true, false, false, kind));
+            assert!(!eligible(false, false, false, kind));
+            assert!(!eligible(true, true, true, kind));
+            assert!(!eligible(true, false, true, kind));
+        }
+        assert!(!eligible(true, false, false, Some(AddressType::LeRandom)));
+        assert!(eligible(false, true, false, Some(AddressType::LeRandom)));
+    }
+
+    #[test]
+    fn prefer_resolved_name_and_sanitize_alias_fallback() {
+        let address = Address([1; 6]);
+        let placeholder = address.to_string().replace(':', "-");
+        assert!(display_name(address, Some(" Test ".into()), Some(placeholder.clone())) == "Test");
+        assert!(display_name(address, None, Some(placeholder)).is_empty());
+        assert!(
+            display_name(
+                address,
+                Some(" ".into()),
+                Some("a\n\u{202e}b\u{2028}".into())
+            ) == "ab"
+        );
+        assert!(display_name(address, None, Some("a".repeat(100))).len() == 96);
+    }
 }

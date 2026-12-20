@@ -46,7 +46,9 @@ pub(crate) struct Fake {
     status: Mutex<Status>,
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
+    opening_denial: Mutex<Option<tuxt_bluetooth::Denial>>,
     wait_for_agent: AtomicBool,
+    hold_after_bond: AtomicBool,
     agent_started: Notify,
     candidate: Option<String>,
     submissions: AtomicUsize,
@@ -55,6 +57,8 @@ pub(crate) struct Fake {
     pause: AtomicBool,
     lock_before_write: AtomicBool,
     deny_map_on_fetch: AtomicBool,
+    deny_listing_after_connect: AtomicBool,
+    listing_pending: AtomicBool,
     deny_put: AtomicBool,
     deny_return_to_inbox: AtomicBool,
     before_guard: Option<Arc<Notify>>,
@@ -84,6 +88,11 @@ impl Vault for Fake {
             status.map = false;
             status.permission_required = true;
         }
+        if self.listing_pending.swap(false, Ordering::AcqRel) {
+            let mut status = self.status.lock().unwrap();
+            status.map = false;
+            status.deny(tuxt_bluetooth::Denial::Listing);
+        }
         let mut key = self.key.lock().unwrap();
         if mode == Mode::Create {
             assert!(key.is_none());
@@ -100,20 +109,27 @@ impl Phone for Fake {
     fn status(&self) -> Status {
         *self.status.lock().unwrap()
     }
-    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+    async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         let mut candidates = vec![tuxt_bluetooth::Candidate {
             locator: token(),
             name: token(),
             paired: true,
+            signal: false,
+            phone_class: false,
         }];
         if scan && let Some(locator) = self.candidate.clone() {
             candidates.push(tuxt_bluetooth::Candidate {
                 locator,
                 name: token(),
                 paired: false,
+                signal: true,
+                phone_class: true,
             });
         }
-        Ok(candidates)
+        Ok(tuxt_bluetooth::Discovery {
+            devices: candidates,
+            incomplete: scan,
+        })
     }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
         if pair && self.wait_for_agent.load(Ordering::Acquire) {
@@ -128,17 +144,56 @@ impl Phone for Fake {
         if pair {
             assert!(!s.map);
         }
-        s.permission_required = false;
+        *s = Status::default();
         s.scope = Some(route.scope);
         s.paired = true;
+        if let Some(reason) = self.opening_denial.lock().unwrap().take() {
+            s.deny(reason);
+            return Err(Error::Offline);
+        }
         s.map = true;
+        if self
+            .deny_listing_after_connect
+            .swap(false, Ordering::AcqRel)
+        {
+            // Connect acknowledges MAP before the first inbox scan completes.
+            self.listing_pending.store(true, Ordering::Release);
+        }
         Ok(())
+    }
+    async fn interactive(
+        &self,
+        route: &Route,
+        prompt: tuxt_bluetooth::Prompt,
+    ) -> Result<(), Error> {
+        if self.wait_for_agent.load(Ordering::Acquire) {
+            let (answer, decision) = oneshot::channel();
+            prompt
+                .send(tuxt_bluetooth::Confirmation { passkey: 7, answer })
+                .map_err(|_| Error::Offline)?;
+            if decision.await != Ok(true) {
+                return Err(Error::Offline);
+            }
+        }
+        if self.hold_after_bond.load(Ordering::Acquire) {
+            self.status.lock().unwrap().paired = true;
+            self.agent_started.notify_one();
+            self.resume.notified().await;
+        }
+        self.connect(route, false).await
     }
     async fn recover(&self, route: &Route) -> Result<(), Error> {
         self.connect(route, false).await
     }
     async fn disconnect(&self) -> Result<(), Error> {
-        *self.status.lock().unwrap() = Status::default();
+        let mut status = self.status.lock().unwrap();
+        // Match the provider's scoped denial across link cleanup.
+        if status.permission_required {
+            status.map = false;
+            status.mns = false;
+        } else {
+            *status = Status::default();
+        }
         Ok(())
     }
     async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error> {
