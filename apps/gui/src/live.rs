@@ -195,6 +195,19 @@ impl Live {
             ui,
             move |_| ui.open_result.set(false)
         ));
+        // IME preedit precedes the committed text's changed signal. A pending
+        // search reply must not take focus while the user is composing.
+        if let Some(input) = ui.search.delegate().and_downcast::<gtk::Text>() {
+            input.connect_preedit_changed(glib::clone!(
+                #[weak]
+                ui,
+                move |_, preedit| {
+                    if !preedit.is_empty() {
+                        ui.open_result.set(false);
+                    }
+                }
+            ));
+        }
         let search_focus = gtk::EventControllerFocus::new();
         search_focus.connect_leave(glib::clone!(
             #[weak]
@@ -967,8 +980,37 @@ pub(super) fn exercise() {
     let ui = Live::mount(&window);
     window.present();
     wait_for(|| ui.list.first_child().is_some() && ui.data.borrow().is_some());
-    // Enter before the search reply must never open the previous first row.
+    // Hold the SDK reply while a new IME composition starts. The committed
+    // query stays identical, but the previous Enter must no longer navigate.
+    let gate = SEARCH_GATE.try_lock().unwrap();
+    let input = ui.search.delegate().and_downcast::<gtk::Text>().unwrap();
     ui.search.grab_focus();
+    ui.search.set_text("group");
+    ui.search.emit_activate();
+    assert!(ui.target.borrow().is_none());
+    wait_for(|| SEARCH_STARTED.load(SeqCst));
+    assert!(ui.open_result.get());
+    input.emit_preedit_changed("ㄱ");
+    drop(gate);
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query == "group")
+    });
+    assert!(ui.target.borrow().is_none());
+    assert!(input.is_focus());
+    assert_eq!(ui.search.text(), "group");
+    input.emit_preedit_changed("");
+    assert!(!ui.open_result.get());
+    // A new Enter still works before the next matching reply.
+    ui.search.set_text("");
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query.is_empty())
+    });
     ui.search.set_text("group");
     ui.search.emit_activate();
     assert!(ui.target.borrow().is_none());

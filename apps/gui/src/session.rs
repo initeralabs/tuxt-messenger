@@ -278,6 +278,8 @@ pub(crate) mod fixture {
     pub static RECEIPTS: AtomicUsize = AtomicUsize::new(0);
     pub static CANCELS: AtomicUsize = AtomicUsize::new(0);
     pub static SAVES: AtomicUsize = AtomicUsize::new(0);
+    pub static SEARCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub static SEARCH_STARTED: AtomicBool = AtomicBool::new(false);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
     pub static REVISION: AtomicUsize = AtomicUsize::new(1);
@@ -342,6 +344,8 @@ pub(crate) mod fixture {
                 }
                 Method::Drafts { .. } => json!({"recipients":[]}),
                 Method::Search { query } if query == "group" => {
+                    SEARCH_STARTED.store(true, SeqCst);
+                    let _guard = SEARCH_GATE.lock().await;
                     json!({"truncated":false,"rows":[{
                         "message_id":ID,"status":"received","read_only":true,
                         "ambiguous":false,"suspected_group":true
