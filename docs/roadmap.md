@@ -49,7 +49,7 @@ Carry forward the incomplete inbox and missing phone-composed sends. Continue te
 
 The [GTK4 application](development/m4.md) uses the shared SDK for onboarding, conversations, search, compose, settings and notification activation. The separate `tuxt-gui` package has passed disposable Arch staging. See the [existing-bond check](research/hardware.md#m4-classic-receive-only-check) and [remaining gates](development/m4.md#checkpoint-evidence-and-remaining-gates).
 
-**Future pairing improvement.** After the user confirms the pairing code, prompt them to open Settings → Bluetooth on their iPhone, tap the info button next to the paired computer and enable **Show Notifications** for messaging. Explain that contact sharing is optional.
+**Pairing guidance implemented.** Classic explains Show Notifications after code approval. A refusal on a paired phone offers [outbox review and explicit reconnect](development/m4.md#using-the-classic-preview). Physical timing remains open.
 
 **Future improvement · Quick phone switching.** Users can give paired phones nicknames such as “Work” and “Personal” to tell them apart in the phone picker. At the end of the workday, a user can switch from Work to Personal on the same Linux laptop without restarting Tuxt or pairing again. The composer shows the sending phone’s nickname, even when the same contact appears on both phones. Only one phone is active at a time. Work conversations and drafts stay with the work phone, and queued messages remain on hold until the user reviews and resumes them.
 

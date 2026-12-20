@@ -140,7 +140,7 @@ impl Live {
                             dialog.close();
                             return;
                         }
-                        let waiting = "Waiting for phone confirmation and message access…";
+                        let waiting = &format!("Confirm on your phone. Once paired, Tuxt checks message access. {} Return to Tuxt to check progress.", setup::IPHONE_ACCESS);
                         progress.set_text(waiting);
                         progress.announce(waiting, gtk::AccessibleAnnouncementPriority::Medium);
                         cancel.grab_focus();
@@ -166,7 +166,7 @@ impl Live {
                         ui.close_dialog();
                     }
                     let message = match result {
-                        Ok(()) => "Connected.",
+                        Ok(()) => "Message connection opened. Checking inbox and notifications…",
                         Err(_) if cancelled.get() => {
                             "Cancellation requested. A bond or connection may remain. Check paired devices and connection status before continuing."
                         }

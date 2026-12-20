@@ -71,6 +71,7 @@ pub struct Live {
     status: Label,
     notice: Label,
     access: Label,
+    review_access: Button,
     back: Button,
     rail: Button,
     collapsed: Cell<bool>,
@@ -137,6 +138,9 @@ impl Live {
         access.set_margin_start(12);
         access.set_margin_end(12);
         root.append(&access);
+        let review_access = Button::with_label("Review outbox to continue…");
+        review_access.set_visible(false);
+        root.append(&review_access);
         let notice = wrapped("", "body");
         notice.set_visible(false);
         notice.set_margin_start(12);
@@ -154,6 +158,7 @@ impl Live {
             status,
             notice,
             access,
+            review_access,
             back,
             rail,
             collapsed: Cell::default(),
@@ -353,6 +358,7 @@ impl Live {
 
     fn clear_view(&self) {
         self.access.set_visible(false);
+        self.review_access.set_visible(false);
         self.access.set_text("");
         self.open_result.set(false);
         self.selection.set(self.selection.get() + 1);
@@ -1225,11 +1231,45 @@ pub(super) fn exercise() {
     start();
     wait_for(|| dialog_has("Codes match"));
     click("Codes match");
-    wait_for(|| APPROVALS.load(SeqCst) == 1 && !ui.busy.get());
-    for attempt in [4, 5] {
+    wait_for(|| APPROVALS.load(SeqCst) == 1);
+    let cancel = find(
+        ui.dialog.borrow().as_ref().unwrap().upcast_ref(),
+        "Cancel pairing",
+    )
+    .unwrap();
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap()).as_ref()
+            == Some(cancel.upcast_ref())
+    );
+    let guidance = cancel
+        .prev_sibling()
+        .unwrap()
+        .prev_sibling()
+        .unwrap()
+        .downcast::<Label>()
+        .unwrap();
+    assert!(guidance.wraps() && guidance.text().contains(setup::IPHONE_ACCESS));
+    assert!(guidance.text().contains("Once paired"));
+    FINISH_PAIR.notify_one();
+    wait_for(|| !ui.busy.get() && ui.access.is_visible());
+    assert!(ui.review_access.is_visible());
+    assert!(ui.review_access.grab_focus() && ui.review_access.activate());
+    wait_for(|| dialog_has("Resume selected phone"));
+    assert!(!dialog_has("Pair or reuse and connect"));
+    assert_eq!(CONNECTS.load(SeqCst), 0);
+    click("Resume selected phone");
+    wait_for(|| CONNECTS.load(SeqCst) == 1 && !ui.busy.get() && !ui.access.is_visible());
+    assert!(!ui.review_access.is_visible());
+    assert_eq!(PAIRS.load(SeqCst), 3);
+    for attempt in [4, 5, 6] {
         start();
         wait_for(|| PAIRS.load(SeqCst) == attempt && !ui.busy.get());
+        assert!(ui.dialog.borrow().is_none());
+        if attempt == 5 {
+            assert!(ui.notice.text().contains("expired"));
+        }
     }
+    assert!(!ui.access.is_visible());
     assert_eq!(APPROVALS.load(SeqCst), 1);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     ACCESS_DENIED.store(true, SeqCst);
@@ -1240,7 +1280,7 @@ pub(super) fn exercise() {
     ACCESS_DENIED.store(false, SeqCst);
     ui.refresh();
     wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
-    assert_eq!(PAIRS.load(SeqCst), 5);
+    assert_eq!(PAIRS.load(SeqCst), 6);
     ui.close_dialog();
     ui.show_list();
     ui.search.set_text("group");
@@ -1293,5 +1333,5 @@ pub(super) fn exercise() {
     SYNC_INBOX.store(false, SeqCst);
     RELEASE_INBOX.notify_one();
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
-    assert_eq!(PAIRS.load(SeqCst), 5);
+    assert_eq!(PAIRS.load(SeqCst), 6);
 }

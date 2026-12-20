@@ -22,6 +22,11 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   approval and silent success. Drop the registration on every exit from
   Pair, before MAP setup. Existing bonds skip agent registration. A bond
   appearing during discovery requires separate review.
+- Classic shows conditional iPhone guidance after local comparison approval.
+  The SDK still awaits remote confirmation and MAP on the same socket.
+  A paired access refusal offers outbox review. Explicit resume uses
+  Connect without a locator, so it cannot initiate Pair. Contact sharing
+  is independent. Local blocks and submission refusals keep separate guidance.
 - Advertise authenticated MNS with the public browse group before pairing.
   After an explicit opening on a paired phone, retain the pending profile
   on MAP handshake or folder refusal until disconnect or the next opening

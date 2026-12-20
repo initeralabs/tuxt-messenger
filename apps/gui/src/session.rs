@@ -284,6 +284,8 @@ pub(crate) mod fixture {
     pub static SAVES: AtomicUsize = AtomicUsize::new(0);
     pub static SEARCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     pub static SEARCH_STARTED: AtomicBool = AtomicBool::new(false);
+    pub static FINISH_PAIR: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    pub static CONNECTS: AtomicUsize = AtomicUsize::new(0);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
@@ -328,6 +330,11 @@ pub(crate) mod fixture {
                 Method::Outbox { revision: 3, .. } => {
                     json!({"revision":3,"sequence":0,"truncated":false,"rows":[]})
                 }
+                Method::Connect if rev == 3 => {
+                    CONNECTS.fetch_add(1, SeqCst);
+                    ACCESS_DENIED.store(false, SeqCst);
+                    json!({"connected":true})
+                }
                 Method::PairInteractive {
                     locator,
                     revision: 3,
@@ -337,6 +344,12 @@ pub(crate) mod fixture {
                         return;
                     }
                     if attempt == 4 {
+                        let _ =
+                            tuxt_client::write_response(&mut peer, request.id, Err(Error::Expired))
+                                .await;
+                        return;
+                    }
+                    if attempt == 5 {
                         json!({"revision":3,"connected":true})
                     } else {
                         let challenge = uuid::Uuid::now_v7().to_string();
@@ -352,10 +365,12 @@ pub(crate) mod fixture {
                             if matches!(reply.method,Method::ConfirmPair{revision:3,approve:true,challenge:ref token} if *token==challenge)
                             {
                                 APPROVALS.fetch_add(1, SeqCst);
+                                FINISH_PAIR.notified().await;
+                                ACCESS_DENIED.store(true, SeqCst);
                                 let _ = tuxt_client::write_response(
                                     &mut peer,
                                     reply.id,
-                                    Ok(json!({"revision":3,"connected":true})),
+                                    Err(Error::Offline),
                                 )
                                 .await;
                             }
