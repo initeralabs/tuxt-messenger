@@ -40,7 +40,9 @@ def verify_unit(directory, unit, daemon):
                    check=True, env=env, cwd=directory, timeout=15)
 
 
-def check(packages, previous=None, *, from_m2=False, gui=None):
+def check(packages, previous=None, *, from_m2=False, gui=None, rollback=False):
+    if rollback and (from_m2 or not previous):
+        raise ValueError("Rollback requires --previous and the same schema")
     if os.getuid() == 0 or not __debug__:
         raise SystemExit("Run unprivileged with Python assertions enabled")
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
@@ -94,10 +96,11 @@ def check(packages, previous=None, *, from_m2=False, gui=None):
         desktop = runpy.run_path(str(Path(__file__).with_name("desktop.py")))
         histories = {}
 
-        def exercise(name, upgrade=None):
+        def exercise(name, upgrade=None, downgrade=None):
             private = root / "home" / name
             private.mkdir(mode=0o700)
-            db = desktop["test_desktop"](private, root / "usr/bin", upgrade=upgrade, from_m2=from_m2)
+            db = desktop["test_desktop"](private, root / "usr/bin", upgrade=upgrade, from_m2=from_m2,
+                                        rollback=downgrade)
             data = db.read_bytes()
             assert data and not data.startswith(b"SQLite format 3")
             histories[db] = data
@@ -108,7 +111,10 @@ def check(packages, previous=None, *, from_m2=False, gui=None):
             require_upgrade(older, current)
             install(previous, older, False)
             service("enable")
-            exercise("upgrade", lambda: install(packages, current, True))
+            downgrade = (lambda: install(previous, older, True)) if rollback else None
+            exercise("upgrade", lambda: install(packages, current, True), downgrade)
+            if rollback:
+                print("Closed encrypted restore and package rollback passed", flush=True)
             print(f"Verified split package upgrade {older} -> {current}", flush=True)
         else:
             install(packages, current, False)
@@ -157,8 +163,11 @@ if __name__ == "__main__":
     previous = parser.add_mutually_exclusive_group()
     previous.add_argument("--previous-m2", nargs=2, type=Path, metavar="M2")
     previous.add_argument("--previous", nargs=2, type=Path, metavar="OLDER")
+    parser.add_argument("--rollback", action="store_true",
+                        help="Restore a closed encrypted backup with the previous same-schema pair")
     options = parser.parse_args()
     check([p.resolve(strict=True) for p in options.packages],
           [p.resolve(strict=True) for p in options.previous or options.previous_m2 or []],
-          from_m2=bool(options.previous_m2), gui=options.gui.resolve(strict=True) if options.gui else None)
+          from_m2=bool(options.previous_m2), rollback=options.rollback,
+          gui=options.gui.resolve(strict=True) if options.gui else None)
     print("Disposable Arch package lifecycle passed")

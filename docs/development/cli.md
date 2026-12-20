@@ -95,7 +95,9 @@ event and exits on errors. It does not persist cursors.
 
 The [M4 daemon](daemon.md#m4-daemon-decisions) also authorizes the
 sibling GUI. The two clients share local request identities and receipts.
-GUI-only SDK additions to v2 require a matching daemon build.
+The [M5 terminal client](m5.md) uses the shared v2 SDK with a
+[restricted sibling grant](daemon.md#m5-terminal-permissions). Pairing,
+unlock and device control remain with the CLI and Classic.
 
 - `messages.history` takes the selection revision, an optional address,
   offset and optional sequence. Without an address it lists conversations.

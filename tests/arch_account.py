@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import shutil
@@ -70,7 +71,7 @@ def account(step):
             assert daemon.returncode == 0
 
 
-def lifecycle(root, previous, current):
+def namespace(root, packages):
     for directory in ("upper", "work", "etc", "var/log", "var/cache/pacman/pkg", "home", "pkg"):
         (root/directory).mkdir(mode=0o700, parents=True)
     shutil.copytree("/var/lib/pacman/local", root/"var/lib/pacman/local")
@@ -88,9 +89,8 @@ def lifecycle(root, previous, current):
     (etc/"group").write_text(f"root:x:0:\npreview:x:{UID}:\n")
     (etc/"pacman.conf").write_text("[options]\nArchitecture = auto\nLocalFileSigLevel = Optional\n")
     (etc/"machine-id").write_text(secrets.token_hex(16)+"\n")
-    for group in (previous, current):
-        for package in group:
-            shutil.copyfile(package, root/"pkg"/package.name)
+    for package in packages:
+        shutil.copyfile(package, root/"pkg"/package.name)
 
     def run(*cmd, user=False, payload=b"", expected_error=None):
         uid = str(UID if user else 0)
@@ -118,11 +118,31 @@ def lifecycle(root, previous, current):
         if not user and any(word in result.stderr for word in (b"error:", b"when extracting")):
             raise RuntimeError("Package transaction reported an extraction or hook failure")
         if result.returncode != 0:
-            raise RuntimeError(f"Unexpected status {result.returncode} for {cmd[0]}")
+            locations = re.findall(rb'File "/tests/([A-Za-z0-9_]+\.py)", line ([0-9]+)', result.stderr)
+            trace = " ".join(f"{name.decode()}:{line.decode()}" for name, line in locations)
+            raise RuntimeError(f"Unexpected status {result.returncode} for {cmd[0]} {trace}")
         return result.stdout
 
     def pacman(*args, **kw):
         return run("pacman", "--noconfirm", *args, **kw)
+
+    # Pacman operates only in the disposable overlay with a private package
+    # database. An existing Tuxt installation must not supply test binaries.
+    inherited = set(pacman("-Qq").decode().splitlines()) & {
+        "tuxt-daemon", "tuxt-cli", "tuxt-gui", "tuxt-tui", "tuxt-messenger"}
+    if inherited:
+        for package in inherited:
+            for subdir in ("share/licenses", "share/doc"):
+                if (Path("/usr") / subdir / package).is_dir():
+                    (root / "upper" / subdir / package).mkdir(mode=0o755)
+        pacman("-R", *sorted(inherited))
+    for name in ("tuxt", "tuxt-setup", "tuxt-gui", "tuxt-tui", "tuxtd"):
+        run("test", "!", "-e", "/usr/bin/"+name, "-a", "!", "-L", "/usr/bin/"+name)
+    return run, pacman
+
+
+def lifecycle(root, previous, current):
+    run, pacman = namespace(root, [*previous, *current])
 
     def install(files):
         paths = ["/pkg/"+p.name for p in files]
@@ -213,8 +233,6 @@ if __name__ == "__main__":
         archives = args.current + args.previous
         if len({p.name for p in archives}) != len(archives):
             parser.error("Each archive must have a distinct filename")
-        if any(Path("/usr/bin", name).exists() for name in ("tuxt", "tuxtd", "tuxt-gui")):
-            raise SystemExit("Requires an Arch host without Tuxt installed")
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             lifecycle(Path(directory), [], [args.current[0], args.current[2]])
         for previous in ([], args.previous):

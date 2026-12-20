@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Exercise split package payloads and setup policy without a live user manager."""
 from pathlib import Path
+from itertools import combinations
 import json
 import os
 import shutil
@@ -9,7 +10,8 @@ import tempfile
 
 repo = Path(__file__).resolve().parent.parent
 arch = repo / "packaging/arch"
-payload = {"tuxt-daemon": "tuxtd", "tuxt-cli": "tuxt", "tuxt-gui": "tuxt-gui"}
+payload = {"tuxt-daemon": "tuxtd", "tuxt-cli": "tuxt", "tuxt-gui": "tuxt-gui", "tuxt-tui": "tuxt-tui"}
+meta = "tuxt-messenger"
 
 
 def stage(root):
@@ -20,12 +22,29 @@ def stage(root):
                     "--strict", "--output", root / "notices"], cwd=repo, check=True, timeout=90)
     for binary in payload.values():
         (target / binary).symlink_to(repo / "target/debug" / binary)
-    for name, binary in payload.items():
-        subprocess.run(["bash", "-euc", 'source "$startdir/PKGBUILD"; "package_$1"', "_", name],
-                       env=dict(HOME=str(root), PATH="/usr/bin:/bin", pkgdir=str(root / name),
-                                srcdir=str(root), startdir=str(arch)), check=True)
+    for name in (*payload, meta):
+        directory = root / name
+        directory.mkdir()
+        script = r'''
+            source "$startdir/PKGBUILD"
+            "package_$1"
+            printf '%s\n' "$pkgver-$pkgrel" "${pkgname[*]}" "${depends[@]}"
+        '''
+        version, names, *deps = subprocess.check_output(
+            ["bash", "-euc", script, "_", name], text=True,
+            env=dict(HOME=str(root), PATH="/usr/bin:/bin", pkgdir=str(directory),
+                     srcdir=str(root), startdir=str(arch))).splitlines()
+        assert set(names.split()) == {*payload, meta}
+        if name == meta:
+            assert sorted(deps) == sorted(f"{p}={version}" for p in payload)
+            assert not any(directory.iterdir())
+            continue
+        if name != "tuxt-daemon":
+            assert [d for d in deps if d.startswith("tuxt-")] == [f"tuxt-daemon={version}"]
+        assert any(d.startswith("gtk4") for d in deps) == (name == "tuxt-gui")
+        binary = payload[name]
         licenses = root / name / "usr/share/licenses" / name
-        assert (licenses / "LICENSE").is_file()
+        assert (licenses / "LICENSE").read_bytes() == (repo / "LICENSE").read_bytes()
         expected = (root / "notices" / f"{binary}.txt").read_bytes()
         assert expected and (licenses / "THIRD-PARTY.txt").read_bytes() == expected
     share = root / "tuxt-gui/usr/share"
@@ -110,7 +129,9 @@ if __name__ == "__main__":
         root = Path(directory)
         stage(root)
         policy(root)
-        lifecycle(root, "tuxt-cli")
-        lifecycle(root, "tuxt-gui")
-        lifecycle(root, "tuxt-cli", "tuxt-gui")
+        clients = tuple(name for name in payload if name != "tuxt-daemon")
+        for size in range(1, len(clients) + 1):
+            for subset in combinations(clients, size):
+                lifecycle(root, *subset)
+        lifecycle(root, *clients, meta)
     print("Isolated package staging and setup policy passed")

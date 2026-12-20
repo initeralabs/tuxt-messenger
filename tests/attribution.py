@@ -10,7 +10,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-gnu"
-BINARIES = {"tuxt": "tuxt-cli", "tuxtd": "tuxtd", "tuxt-gui": "tuxt-gui"}
+BINARIES = {"tuxt": "tuxt-cli", "tuxtd": "tuxtd", "tuxt-gui": "tuxt-gui", "tuxt-tui": "tuxt-tui"}
 PREFIXES = ("license", "licence", "notice", "copyright", "copying", "unlicense")
 
 
@@ -156,7 +156,7 @@ def test():
         first, second = Path(temp) / "first", Path(temp) / "second"
         inventory = generate(first)
         generate(second)
-        for name in ("tuxtd.txt", "tuxt.txt", "tuxt-gui.txt", "inventory.json"):
+        for name in ("tuxtd.txt", "tuxt.txt", "tuxt-gui.txt", "tuxt-tui.txt", "inventory.json"):
             assert (first / name).read_bytes() == (second / name).read_bytes()
         assert str(ROOT).encode() not in (first / "inventory.json").read_bytes()
         for binary, rows in inventory.items():
@@ -169,8 +169,10 @@ def test():
         assert not any(row["review"] for row in inventory["tuxt"])
         assert not any(row["review"] for row in inventory["tuxtd"])
         assert not any(row["review"] for row in inventory["tuxt-gui"])
+        assert not any(row["review"] for row in inventory["tuxt-tui"])
         for binary, rows in inventory.items():
             assert any(row["package"].startswith("gtk4 ") for row in rows) == (binary == "tuxt-gui")
+            assert any(row["package"].startswith("ratatui ") for row in rows) == (binary == "tuxt-tui")
         for rows in inventory.values():
             assert not any(row["package"].startswith("bluesdp ") for row in rows)
         selected = {row["package"]: row for row in inventory["tuxtd"] if row["choice"]}

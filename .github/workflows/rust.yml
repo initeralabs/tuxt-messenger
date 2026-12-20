@@ -32,15 +32,24 @@ jobs:
       - name: Encrypted upgrades and phone isolation (serial)
         run: cargo +stable test -p tuxt-storage --locked -- --test-threads=1
       - run: cargo +stable test --workspace --locked
-      - name: Keep GTK and bluesdp out of daemon and CLI
+      - name: Keep frontend libraries and bluesdp out of daemon and CLI
         run: |
           deps=$(cargo +stable tree --locked -p tuxtd -p tuxt-cli --edges normal,build --prefix none)
-          if grep -Eq '^(bluesdp|gtk4(-sys)?|gdk4(-sys)?) ' <<< "$deps"; then
-            echo "Unexpected GTK or bluesdp dependency in preview packages"
+          if grep -Eq '^(ratatui|crossterm|bluesdp|gtk4(-sys)?|gdk4(-sys)?) ' <<< "$deps"; then
+            echo "Unexpected frontend or bluesdp dependency in preview packages"
             exit 1
           fi
       - run: cargo +stable build --locked -p tuxtd -p tuxt-cli
       - run: cargo +stable build --locked -p tuxt-gui
+      - name: Isolated terminal reader
+        run: |
+          deps=$(cargo +stable tree --locked -p tuxt-tui --edges normal,build --prefix none)
+          if grep -Eq '^(tuxt-bluetooth|tuxt-storage|bluer|bluez[^ ]*|gtk4(-sys)?|gdk4(-sys)?|rusqlite|libsqlite3-sys) ' <<< "$deps"; then
+            echo "Unexpected platform or storage dependency in terminal client"
+            exit 1
+          fi
+          cargo +stable build --locked -p tuxt-tui
+          python3 -I -B tests/tui.py target/debug/tuxt-tui
       - name: Isolated Classic interaction
         run: |
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="python3 -I -B $PWD/tests/gui.py"
@@ -48,6 +57,8 @@ jobs:
           python3 -I -B tests/gui.py target/debug/tuxt-gui
       - name: Private GTK, SDK, keyring and accessibility bus
         run: /usr/bin/python3 -I -B tests/gui_desktop.py
+      - name: Three clients on a private synthetic SDK socket
+        run: /usr/bin/python3 -I -B tests/m5_clients.py
       - name: Check attribution inventory
         run: python3 -I -B tests/attribution.py --test
       - name: Isolated split package and setup checks

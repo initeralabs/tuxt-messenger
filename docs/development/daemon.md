@@ -1,11 +1,27 @@
 # M2 · Daemon and review evidence
 
 This is the historical single-phone contract. For the current branch use the
-[M3 checkpoints](m3-checkpoints.md), [M4 plan](m4.md) and [Arch preview](arch.md).
+[M3 checkpoints](m3-checkpoints.md), [M4 plan](m4.md), [M5 checkpoints](m5.md) and [Arch preview](arch.md).
 After a successful explicit connection, startup can now reconnect and
 submit previously consented queued work. Pause before maintenance.
 
 [CLI and SDK](cli.md) · [Encrypted history](storage.md) · [Bluetooth provider](bluetooth.md) · [M2 plan](m2.md)
+
+## M5 terminal permissions
+
+In ordinary mode the daemon checks the `tuxt-tui` sibling with the same
+ownership, inode, peer and revocation rules as Classic. The terminal uses
+a method allowlist because drafts and receipt lookup share a permission
+mask with administration. It can negotiate v2, read status and scoped
+history, search, watch from a scoped cursor, read and edit drafts, submit
+a scoped message, explicitly queue, check a receipt or cancel a known item.
+The daemon excludes pairing, setup, unlock, device control, desktop leases
+and contact imports from that grant. Validation modes exclude the TUI.
+TUI receipt checks share the existing local caller identity.
+
+Dropping a scoped watch connection stops the long poll. Dropping a client
+after submitting cannot withdraw an admitted request. Review the
+[terminal controls and limits](m5.md) before using private history.
 
 ## M4 daemon decisions
 
