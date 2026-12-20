@@ -10,12 +10,17 @@ if (( UID == 0 || UID != EUID || $# > 1 )) || [[ $# == 1 && $1 != --cycle ]]; th
     echo 'link_check=invalid_invocation'
     exit 2
 fi
-cd /home/exobo/Work/tuxt-messenger || { echo 'repository=unavailable'; exit 2; }
+cd "$(dirname "$0")/.." || { echo 'repository=unavailable'; exit 2; }
 python3 -I -B - "$@" <<'PY'
 import json
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path("tools").resolve()))
+from m3_private import wait_services
 
 MAS = "00001132-0000-1000-8000-00805f9b34fb"
 MNS = "00001133-0000-1000-8000-00805f9b34fb"
@@ -61,7 +66,10 @@ def snapshot():
         print("cached_map_candidates=multiple" if candidates else "cached_map_candidates=none")
         sys.exit(1)
     path, device = candidates[0]
-    return (adapter, path), {
+    address = value(device, "Address")
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address):
+        raise ValueError
+    return (adapter, path, address), {
         "single_adapter": len(adapters) == 1,
         "other_connected": any(value(obj["org.bluez.Device1"], "Connected") is not False
                                for key, obj in objects.items()
@@ -74,6 +82,25 @@ def snapshot():
         "services_resolved": value(device, "ServicesResolved"),
         "local_mns_advertised": advertised(radio, MNS),
     }
+
+
+REQUIRED = dict(single_adapter=True, powered=True, discovering=False, bonded=True,
+                blocked=False, local_mns_advertised=False)
+
+
+def eligible(state):
+    return (all(state[k] is v for k, v in REQUIRED.items())
+            and state["connected"] is True and type(state["services_resolved"]) is bool)
+
+
+def readiness(identity, state):
+    def sample():
+        current, latest = snapshot()
+        if not eligible(latest):
+            raise ValueError
+        return current, latest["services_resolved"]
+
+    wait_services(identity, state["services_resolved"], sample)
 
 
 def check():
@@ -100,28 +127,31 @@ def check():
         else:
             label = "changed"
         print(field + "=" + label)
-    required = dict(powered=True, bonded=True, blocked=False, connected=True, services_resolved=True)
-    if any(type(s[k]) is not bool for s in states for k in required):
-        return 2
-    return int(any(s[k] is not v for s in states for k, v in required.items()))
+    if not all(eligible(s) for s in states):
+        print("link_readiness=unavailable")
+        return 1
+    readiness(initial, states[-1])
+    return 0
 
 
 def cycle():
     initial, state = snapshot()
-    required = dict(powered=True, bonded=True, blocked=False, local_mns_advertised=False)
-    ready = dict(required, connected=True, services_resolved=True)
-    if any(state[k] is not v for k, v in ready.items()):
+    if not eligible(state):
         print("baseline=unavailable")
         return 1
+    readiness(initial, state)
     print("baseline=ready", flush=True)
-    for phase, expected in (("disconnect", {"connected": False}), ("reconnect", ready)):
+    for phase, expected in (("disconnect", {"connected": False}), ("reconnect", {"connected": True})):
         deadline = time.monotonic() + 180
         consecutive = 0
         while time.monotonic() < deadline:
             time.sleep(1)
             identity, state = snapshot()
-            if initial != identity or any(state[k] is not v for k, v in required.items()):
+            if initial != identity or any(state[k] is not v for k, v in REQUIRED.items()):
                 print("cycle=identity_or_safety_check_failed")
+                return 1
+            if phase == "reconnect" and state["connected"] is True and not eligible(state):
+                print("link_readiness=unavailable")
                 return 1
             if all(state[k] is v for k, v in expected.items()):
                 consecutive += 1
@@ -133,7 +163,8 @@ def cycle():
         else:
             print(phase + "=timeout")
             return 1
-    print("same_cached_candidate=yes\nbond_preserved=yes\nservices_resolved=yes")
+    readiness(initial, state)
+    print("same_cached_candidate=yes\nbond_preserved=yes")
     return 0
 
 

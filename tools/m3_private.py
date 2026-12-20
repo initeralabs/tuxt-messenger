@@ -38,6 +38,36 @@ def restricted():
 
 
 def cached_locator(live=False, *, monitor=False, allow_unresolved=False, power_check=False, admission=False):
+    if not live:
+        return _snapshot(monitor=monitor, power_check=power_check)
+    try:
+        identity, resolved = _snapshot(live=True)
+        if admission or not allow_unresolved:
+            wait_services(identity, resolved, lambda: _snapshot(live=True))
+        return identity[-1]
+    except Exception:
+        print("link_readiness=unavailable", flush=True)
+        raise
+
+
+def wait_services(identity, resolved, sample):
+    """Only read cached properties. A fallback still needs live profile proof."""
+    require(type(resolved) is bool)
+    if not resolved:
+        deadline = time.monotonic() + 30
+        print("baseline_services=unresolved", flush=True)
+        while not resolved:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(1, remaining))
+            current, resolved = sample()
+            require(current == identity and type(resolved) is bool)
+        print("discovery_grace=" + ("resolved" if resolved else "expired"), flush=True)
+    print("link_readiness=" + ("resolved" if resolved else "direct_verification_required"), flush=True)
+
+
+def _snapshot(live=False, *, monitor=False, power_check=False):
     # Same default adapter and unique paired MAP candidate as the earlier probes.
     # Never discover devices, activate BlueZ or reveal raw properties.
     reply = subprocess.run([
@@ -52,29 +82,27 @@ def cached_locator(live=False, *, monitor=False, allow_unresolved=False, power_c
     require(len(adapters) == 1)
     adapter, = adapters
     candidates = []
-    for obj in objects.values():
+    for path, obj in objects.items():
         dev = obj.get("org.bluez.Device1")
         if dev and dev["Adapter"]["data"] == adapter and dev["Paired"]["data"] is True:
             if any(u.lower() == "00001132-0000-1000-8000-00805f9b34fb"
                    for u in dev.get("UUIDs", {}).get("data", [])):
-                candidates.append(dev)
-    phone, = candidates
+                candidates.append((path, dev))
+    (path, phone), = candidates
     require(phone["Bonded"]["data"] is True and phone["Blocked"]["data"] is False)
     if live:
         radio = objects[adapter]["org.bluez.Adapter1"]
         require(radio["Powered"]["data"] is True and radio["Discovering"]["data"] is False)
         require(phone["Connected"]["data"] is True)
         resolved = phone["ServicesResolved"]["data"]
-        require(type(resolved) is bool and (resolved or allow_unresolved))
-        if admission and not resolved:
-            print("baseline_services=unresolved", flush=True)
-            # Recheck this same connected bond before the single explicit connect.
-            time.sleep(30)
+        require(type(resolved) is bool)
         advertised = radio["UUIDs"]["data"]
         require(isinstance(advertised, list))
         require(all(u.lower() != "00001133-0000-1000-8000-00805f9b34fb" for u in advertised))
     address = phone["Address"]["data"]
     require(re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", address))
+    if live:
+        return (adapter, path, address.encode()), resolved
     if power_check:
         radio = objects[adapter]["org.bluez.Adapter1"]
         require(re.fullmatch(r"/org/bluez/hci[0-9]+", adapter))
