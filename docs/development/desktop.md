@@ -35,6 +35,23 @@ Reproduce with the [isolated GTK runner](m4.md#local-checks) and add
 past the test deadline to verify the event-driven path. The ordinary
 one-second interval is exercised by `bash tools/m4-routing.bash --rehearse`.
 
+#### Installed latency check
+
+The locally built `0c550dd` daemon and CLI match the installed
+`0e84050` executables byte for byte. For that combination only, leave
+the service paused with the outbox empty, close Classic and run
+`bash tools/m4-install-candidate.bash --verify-performance`. With
+installation approval use `--performance` to replace only the GUI, then
+`--check-installed-performance` to compare all three binaries.
+The package version alone cannot distinguish these builds.
+
+Follow the [installed procedure](#installed-operator-procedure) for one
+approved session and separately authorized incoming message. Click the
+new popup promptly. Observe the interval between the first visible window
+and the intended conversation becoming readable without manual selection.
+Record perceived delay separately from the synthetic timings. The process
+monitor cannot measure compositor or conversation rendering time.
+
 ## Evidence
 
 Run `cargo test --locked -p tuxtd notifications` and `cargo test --locked -p tuxtd desktop`. A private D-Bus simulates lock transitions, notification payloads and a click opening a test application. Session tests exercise expiry, device changes, preference persistence and receipt of a synthetic live observation after client exit. See the [installed routing](../research/hardware.md#m4-installed-notification-routing), [lock and history](../research/hardware.md#m4-installed-notification-privacy) and [background receipt](../research/hardware.md#m4-background-receipt-and-offline-search) checks for separate desktop and phone evidence.
