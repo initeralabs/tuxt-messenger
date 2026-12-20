@@ -1015,3 +1015,68 @@ fn shared_email_and_formatted_numbers_do_not_select_an_arbitrary_name() {
     .unwrap();
     assert!(rows.is_empty());
 }
+
+#[tokio::test]
+async fn map_setup_distinguishes_access_refusals_from_callback_readiness() {
+    // CONNECT, three SETPATHs, notification registration. No operation may
+    // follow a refusal. The peer never supplies an inbound MNS connection.
+    for (step, expected) in [
+        (0, Some("handshake")),
+        (1, Some("navigation")),
+        (2, Some("navigation")),
+        (3, Some("navigation")),
+        (4, Some("notifications")),
+        (5, None),
+    ] {
+        for refusal in [0xc1, 0xc3] {
+            let (stream, peer) = duplex(512);
+            let (updates, state) = watch::channel(Status {
+                paired: true,
+                scope: Some(scope()),
+                ..Default::default()
+            });
+            let server = async move {
+                let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+                for (index, code) in [0x80, 0x85, 0x85, 0x85, 0x82].into_iter().enumerate() {
+                    assert_eq!(peer.read().await.unwrap().code, code);
+                    if index == step {
+                        peer.write(refusal, &[]).await.unwrap();
+                        break;
+                    }
+                    peer.write(0xa0, if index == 0 { &[16, 0, 16, 0] } else { &[] })
+                        .await
+                        .unwrap();
+                }
+                assert!(peer.read().await.is_err());
+            };
+            let desktop = async {
+                let client = transport::open_inbox(stream, &updates).await?;
+                transport::register_notifications(client, &updates).await?;
+                Ok::<(), Error>(())
+            };
+            let (result, ()) = tokio::join!(desktop, server);
+            assert_eq!(result.is_err(), expected.is_some());
+            let status = *state.borrow();
+            assert!(status.paired && !status.mns);
+            assert_eq!(status.denial_stage(), expected);
+            assert_eq!(status.permission_required, expected.is_some());
+            if expected.is_some() {
+                for mode in [ConnectMode::Pair, ConnectMode::Explicit] {
+                    assert_eq!(status.retain_advertisement(mode, false), step < 4);
+                    assert!(!status.retain_advertisement(mode, true));
+                }
+                assert!(!status.retain_advertisement(ConnectMode::Recovery, false));
+            }
+        }
+    }
+}
+
+#[test]
+fn blocked_or_unpaired_device_cannot_keep_a_denied_advertisement() {
+    let mut state = Status::default();
+    state.deny(Denial::Handshake);
+    assert!(!state.retain_advertisement(ConnectMode::Pair, false));
+    state.paired = true;
+    state.deny(Denial::Blocked);
+    assert!(!state.retain_advertisement(ConnectMode::Explicit, false));
+}

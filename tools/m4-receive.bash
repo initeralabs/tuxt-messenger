@@ -14,7 +14,7 @@ fail() { echo "m4_receive=$1"; exit 2; }
 ((UID != 0 && UID == EUID && $# == 1)) || fail invalid_invocation
 case $1 in
     --rehearse|--check-only|--rehearse-contacts|--rehearse-email) families=AF_UNIX ;;
-    --live|--background|--contacts|--email) families="AF_UNIX AF_BLUETOOTH" ;;
+    --verified-live|--live|--background|--contacts|--email) families="AF_UNIX AF_BLUETOOTH" ;;
     *) fail invalid_invocation ;;
 esac
 cd "$(dirname "$0")/.." || fail checkout
@@ -32,6 +32,7 @@ from pathlib import Path
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,31 @@ import time
 
 sys.path[:0] = [str(Path(d).resolve()) for d in ("tests","tools")]
 from desktop import running, wait_for
-from m3_private import cached_locator, check_scope, disposable_bus, environment, require, restricted, swap_disabled
+from m3_private import access_denial, cached_locator, check_scope, disposable_bus, environment, require, restricted, swap_disabled
+
+
+def private_target(env, fixture=None):
+    # Keep the blocking monitor free of GTK and Wayland connections. Wait for
+    # the prompt process to exit before admission, even on cancellation.
+    require(fixture is None or mode == "--rehearse")
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        fd = writer.fileno()
+        subprocess.run([sys.executable, "-I", "-B", "tools/m4_prompt.py", str(fd)],
+                       input=fixture or b"", pass_fds=(fd,), env=env, timeout=165,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        writer.close()
+        reader.settimeout(2)
+        return reader.recv(18, socket.MSG_WAITALL)
+
+
+def synchronized(status, revision):
+    check = status["validation"]
+    return (status["revision"] == revision
+            and all(status[k] is True for k in ("paired", "map", "mns"))
+            and all(status[k] is False for k in ("gap", "paused", "locked", "permission_required"))
+            and ((check["empty"] is True and check["observed"] is False)
+                 or (check["empty"] is False and check["matched"] is True)))
 
 
 def arrived(before, after):
@@ -87,6 +112,16 @@ def validate(root, locator, live, display):
                     wait_for(sway,lambda:any(p.is_socket() for p in root.glob("wayland-*")))
                     gui["WAYLAND_DISPLAY"]=next(p.name for p in root.glob("wayland-*") if p.is_socket())
                     gui["SWAYSOCK"]=str(next(root.glob(f"sway-ipc.*.{sway.pid}.sock")))
+                    if mode == "--rehearse":
+                        require(not private_target(gui, b"cancel"))
+                        require(private_target(gui, locator) == locator)
+                        def prompt_gone():
+                            tree=subprocess.run(["swaymsg","-t","get_tree","-r"],env=gui,
+                                                capture_output=True,timeout=3,check=True)
+                            return b"Verify spare iPhone" not in tree.stdout
+                        wait_for(sway, prompt_gone)
+                        require("gi.repository.Gtk" not in sys.modules)
+                        print("synthetic_prompt=closed",flush=True)
                     with running(gui,binaries/"tuxt-gui") as app:
                         def mapped():
                             tree=subprocess.run(["swaymsg","-t","get_tree","-r"],env=gui,
@@ -94,13 +129,28 @@ def validate(root, locator, live, display):
                             return b"Receive-only check" in tree.stdout
                         wait_for(app,mapped)
                         check_scope(cli,device,revision)
-                base=dict(initial,map=True,mns=True,paused=False)
+                        # Ask only the synthetic window to close via xdg_toplevel.
+                        require(not live and gui["SWAYSOCK"].startswith(str(root)+"/"))
+                        subprocess.run(["swaymsg", f"[pid={app.pid}]", "kill"], env=gui,
+                                       capture_output=True,timeout=3,check=True)
+                        require(app.wait(timeout=5)==0)
+                        check_scope(cli,device,revision)
+                        print("synthetic_window=closed",flush=True)
+                base=dict(initial,paired=True,map=True,mns=True,gap=False,paused=False)
+                require(synchronized(base,revision))
+                require(not synchronized(base,revision+1))
+                for field in ("paired","map","mns","gap","paused","locked","permission_required"):
+                    require(not synchronized(dict(base,**{field:not base[field]}),revision))
+                pending=dict(base,validation=dict(empty=False,observed=True,matched=False))
+                require(not synchronized(pending,revision))
+                pending["validation"]["matched"]=True
+                require(synchronized(pending,revision))
                 updated=dict(base,sequence=base["sequence"]+1)
                 require(not arrived(base,base) and not arrived(base,updated))
                 require(arrived(base,dict(updated,validation=dict(identity="fixture",matched=True))))
                 print("m4_rehearsal=pass")
                 return
-            require(cached_locator(True, allow_unresolved=True) == locator)
+            require(cached_locator(True, allow_unresolved=True, expected=locator if mode=="--verified-live" else None) == locator)
             gui["WAYLAND_DISPLAY"]=str(display)
             try:
                 with running(gui,binaries/"tuxt-gui") as app:
@@ -113,19 +163,25 @@ def validate(root, locator, live, display):
                     while app.poll() is None and time.monotonic()<deadline:
                         status=cli("status")
                         require(status["revision"]==revision and not status["locked"])
-                        if status["permission_required"]:
+                        if denial := access_denial(status):
                             print("m4_permission=required",flush=True)
-                            break
-                        if not ready and status["map"] and status["mns"] and not status["gap"]:
+                            print("m4_denial_stage="+denial,flush=True)
+                            sys.exit(1)
+                        if ready:
+                            require(status["map"] and status["mns"] and not status["paused"])
+                        elif synchronized(status,revision):
                             print("m4_map_mns=ready",flush=True)
                             ready=True
                         if contacts and not imported and status["pbap"]:
                             imported=True
                             print("m4_pbap=completed",flush=True)
                         time.sleep(2)
-                    require(app.poll()==0)
+                    if app.poll() != 0:
+                        print("m4_window=timeout" if app.poll() is None else "m4_window=abnormal_exit",flush=True)
+                        raise RuntimeError
+                    print("m4_window=closed",flush=True)
                     after=cli("status")
-                    require(ready and after["map"] and after["mns"] and not after["gap"])
+                    require(ready and synchronized(after,revision))
                     print("m4_after_exit=connected",flush=True)
                     if mode=="--background":
                         deadline=time.monotonic()+240
@@ -139,8 +195,10 @@ def validate(root, locator, live, display):
                             return sys.exit(1)
             finally:
                 require(cli("pause")["connected"] is False)
-            final=check_scope(cli,device,revision)
-            require(final["validation"]["empty"] or final["validation"]["matched"])
+                final=check_scope(cli,device,revision)
+                print("m4_closeout=paused_empty_queue",flush=True)
+            check=final["validation"]
+            require((check["empty"] and not check["observed"]) or check["matched"])
             print("m4_inbox=empty" if final["validation"]["empty"] else "m4_inbox=observed")
             if contacts:
                 require(imported or after["pbap"])
@@ -171,13 +229,24 @@ try:
         require(subprocess.run(["pgrep","-u",str(os.getuid()),"-x","tuxtd"],
                                capture_output=True,timeout=5).returncode==1)
         stage="cached_bond"
-        locator=cached_locator(True)
+        expected=None
+        if mode=="--verified-live":
+            stage="verification"
+            with tempfile.TemporaryDirectory(prefix="tuxt-prompt-",dir="/dev/shm") as temp:
+                env=dict(environment(Path(temp)), WAYLAND_DISPLAY=str(display), GDK_BACKEND="wayland",
+                         GTK_A11Y="none", GSK_RENDERER="cairo", LANG="C.UTF-8", GSETTINGS_BACKEND="memory")
+                expected=private_target(env)
+                require(len(expected)==17)
+            stage="cached_bond"
+        locator=cached_locator(True, expected=expected)
         if mode=="--check-only":
             print("m4_prerequisites=pass")
             sys.exit(0)
     stage="session"
     with tempfile.TemporaryDirectory(prefix="tuxt-check-",dir="/dev/shm") as directory:
-        validate(Path(directory),locator,mode in ("--live","--background","--contacts","--email"),display)
+        validate(Path(directory),locator,mode in ("--verified-live","--live","--background","--contacts","--email"),display)
+    if mode=="--verified-live":
+        print("m4_cleanup=complete",flush=True)
 except Exception:
     print(f"m4_receive={stage}_incomplete")
     sys.exit(1)

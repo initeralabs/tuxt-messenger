@@ -8,10 +8,12 @@ use tuxt_storage::{Contact, Route, SendRequest};
 #[async_trait]
 pub trait Phone: Send + Sync {
     fn status(&self) -> Status;
-    async fn discover(&self, _scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+    async fn discover(&self, _scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         Err(Error::Unavailable)
     }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error>;
+    async fn interactive(&self, route: &Route, prompt: tuxt_bluetooth::Prompt)
+    -> Result<(), Error>;
     async fn recover(&self, route: &Route) -> Result<(), Error>;
     async fn disconnect(&self) -> Result<(), Error>;
     async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error>;
@@ -20,7 +22,7 @@ pub trait Phone: Send + Sync {
 
 #[async_trait]
 impl Phone for Provider {
-    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+    async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         tuxt_bluetooth::candidates(scan)
             .await
             .map_err(|_| Error::Unavailable)
@@ -32,6 +34,15 @@ impl Phone for Provider {
 
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
         self.connect(route.locator.clone(), route.scope, pair)
+            .await
+            .map_err(|_| Error::Offline)
+    }
+    async fn interactive(
+        &self,
+        route: &Route,
+        prompt: tuxt_bluetooth::Prompt,
+    ) -> Result<(), Error> {
+        self.interactive(route.locator.clone(), route.scope, prompt)
             .await
             .map_err(|_| Error::Offline)
     }

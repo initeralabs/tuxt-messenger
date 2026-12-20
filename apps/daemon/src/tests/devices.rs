@@ -518,7 +518,7 @@ async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
     {
         let mut status = fake.status.lock().unwrap();
         status.scope.as_mut().unwrap().device = Uuid::now_v7();
-        status.permission_required = true;
+        status.deny(tuxt_bluetooth::Denial::Handshake);
         status.map = false;
     }
     fake.refuse_connection.store(true, Ordering::Release);
@@ -526,6 +526,7 @@ async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
     assert!(client.call(Method::Connect).await.is_err());
     let status = client.call(Method::Status).await.unwrap();
     assert!(status["paused"] == false && status["permission_required"] == false);
+    assert!(status.get("denial_stage").is_none());
     assert!(status["gap"] == true && status["map"] == false);
     assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
     server.stop().await;
@@ -674,6 +675,7 @@ async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
     assert!(
         bonds["devices"].as_array().unwrap().len() == 1 && bonds["devices"][0]["paired"] == true
     );
+    assert!(bonds["incomplete"] == false && bonds["devices"][0]["signal"] == false);
     let saved = a
         .call(Method::SaveDevice {
             locator: locator.clone(),
@@ -682,6 +684,11 @@ async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
         .unwrap();
     let id = saved["device_id"].as_str().unwrap();
     let scan = b.call(Method::Discover { scan: true }).await.unwrap();
+    assert!(
+        scan["incomplete"] == true
+            && scan["devices"][1]["signal"] == true
+            && scan["devices"][1]["phone_class"] == true
+    );
     assert!(scan["devices"][1]["device_id"] == id && scan["devices"][1]["paired"] == false);
     a.call(choose(id, 1)).await.unwrap();
     let mut third = another(base.path()).await;
@@ -759,4 +766,334 @@ async fn operator_release_requires_one_matching_approval_before_connect() {
     server.service.dispatch_queued(operator).await;
     assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
     server.stop().await;
+}
+
+#[tokio::test]
+async fn interactive_pair_is_private_single_use_and_durable_only_after_success() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin.call(Method::Disconnect).await.unwrap();
+    let start = || Method::PairInteractive {
+        revision: 1,
+        locator: locator.clone(),
+    };
+    let confirm = |challenge, revision| Method::ConfirmPair {
+        revision,
+        challenge,
+        approve: true,
+    };
+    fake.wait_for_agent.store(true, Ordering::Release);
+    assert!(matches!(
+        admin
+            .call(Method::PairInteractive {
+                revision: 1,
+                locator: token()
+            })
+            .await,
+        Err(Error::Conflict)
+    ));
+    let mut owner = another(base.path()).await;
+    let prompt = owner.call(start()).await.unwrap();
+    let old = prompt["challenge"].as_str().unwrap().to_owned();
+    assert!(prompt["code"] == format!("{:06}", 7));
+    assert!(matches!(
+        admin.call(confirm(old.clone(), 1)).await,
+        Err(Error::Expired)
+    ));
+    assert!(matches!(admin.call(start()).await, Err(Error::Busy)));
+    assert!(matches!(
+        owner.call(confirm(old.clone(), 2)).await,
+        Err(Error::Expired)
+    ));
+    let mut next = another(base.path()).await;
+    let new = next.call(start()).await.unwrap();
+    assert!(new["challenge"] != old);
+    assert!(matches!(
+        next.call(confirm(old.clone(), 1)).await,
+        Err(Error::Expired)
+    ));
+    assert!(
+        another(base.path())
+            .await
+            .pair_interactive(1, locator.clone(), |_| async { false })
+            .await
+            .is_err()
+    );
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+
+    let mut expired = another(base.path()).await;
+    let expiring = expired.call(start()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        expired.call(confirm(expiring, 1)).await,
+        Err(Error::Io | Error::Expired)
+    ));
+    let mut lost = another(base.path()).await;
+    lost.call(start()).await.unwrap();
+    drop(lost);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match admin.call(start()).await {
+                Err(Error::Busy) => tokio::task::yield_now().await,
+                Ok(_) => break,
+                _ => panic!("unexpected admission result"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    server.stop().await;
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Unlock).await.unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(matches!(
+        admin.call(confirm(old, 1)).await,
+        Err(Error::Expired)
+    ));
+    another(base.path())
+        .await
+        .pair_interactive(1, locator.clone(), |code| async move {
+            code == format!("{:06}", 7)
+        })
+        .await
+        .unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == false);
+    admin.call(Method::Disconnect).await.unwrap();
+    fake.wait_for_agent.store(false, Ordering::Release);
+    another(base.path())
+        .await
+        .pair_interactive(1, locator, |_| async { panic!("existing bond prompted") })
+        .await
+        .unwrap();
+    assert_eq!(fake.connects.load(Ordering::Acquire), 3);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn revoke_during_comparison_withholds_approval_and_resume() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    fake.wait_for_agent.store(true, Ordering::Release);
+    let prompt = admin
+        .call(Method::PairInteractive {
+            locator,
+            revision: 1,
+        })
+        .await
+        .unwrap();
+    server.policy.revoke();
+    let result = admin
+        .call(Method::ConfirmPair {
+            challenge: prompt["challenge"].as_str().unwrap().into(),
+            revision: 1,
+            approve: true,
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Forbidden)));
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+    assert!(!fake.status().map);
+    server.stop().await;
+    let (server, mut admin, _) = Harness::start(base.path(), fake).await;
+    admin.call(Method::Unlock).await.unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn client_exit_after_approval_keeps_the_queue_paused() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin.call(Method::Disconnect).await.unwrap();
+    fake.wait_for_agent.store(true, Ordering::Release);
+    fake.hold_after_bond.store(true, Ordering::Release);
+    let owner = another(base.path()).await;
+    let opening = tokio::spawn(owner.pair_interactive(1, locator, |_| async { true }));
+    timeout(Duration::from_secs(2), fake.agent_started.notified())
+        .await
+        .unwrap();
+    opening.abort();
+    assert!(opening.await.is_err());
+    // The fake clears its observed status when the daemon disconnects.
+    timeout(Duration::from_secs(2), async {
+        while fake.status().paired {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn paired_but_denied_reports_scoped_stage_without_recovery_or_dispatch() {
+    use tuxt_bluetooth::Denial;
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Setup).await.unwrap();
+    let locator = synthetic_locator();
+    let saved = admin
+        .call(Method::SaveDevice {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(choose(saved["device_id"].as_str().unwrap(), 0))
+        .await
+        .unwrap();
+    *fake.opening_denial.lock().unwrap() = Some(Denial::Handshake);
+    let result = another(base.path())
+        .await
+        .pair_interactive(1, locator, |_| async { panic!("bond reuse prompted") })
+        .await;
+    assert!(matches!(result, Err(Error::Offline)));
+    let mut client = another(base.path()).await;
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(
+        status["paired"] == true
+            && status["permission_required"] == true
+            && status["paused"] == true
+    );
+    assert!(
+        status["denial_stage"] == "handshake" && status["map"] == false && status["mns"] == false
+    );
+    assert!(status.get("validation").is_none() && status.get("generation").is_none());
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+
+    // A separate status-only integration on the same service sees the
+    // existing boolean and never learns the operation that was refused.
+    let grant = base.path().join("grant");
+    std::fs::write(
+        &grant,
+        format!("status {}\n", std::env::current_exe().unwrap().display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&grant, Permissions::from_mode(0o600)).unwrap();
+    let policy = Arc::new(Policy::local(base.path().join("absent")).with_integration(grant));
+    let path = base.path().join("integration.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let api = server.service.clone();
+    let (stop, wait) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        server::serve(&listener, api, policy, async {
+            let _ = wait.await;
+            Ok(())
+        })
+        .await
+        .unwrap()
+    });
+    let mut other = Client::connect(path).await.unwrap();
+    let limited = other.call(Method::Status).await.unwrap();
+    assert!(limited["permission_required"] == true && limited.get("denial_stage").is_none());
+    *fake.opening_denial.lock().unwrap() = Some(Denial::Notifications);
+    assert!(matches!(
+        client.call(Method::Connect).await,
+        Err(Error::Offline)
+    ));
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status["denial_stage"] == "notifications" && status["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 2);
+    client.call(Method::Connect).await.unwrap();
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status.get("denial_stage").is_none() && status["permission_required"] == false);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    stop.send(()).unwrap();
+    task.await.unwrap();
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn listing_denied_during_final_check_keeps_queue_paused_across_restart() {
+    for interactive in [true, false] {
+        let base = dir();
+        let fake = Arc::new(Fake::default());
+        let (server, mut admin, owner) = Harness::start(base.path(), fake.clone()).await;
+        let locator = synthetic_locator();
+        admin.call(Method::Setup).await.unwrap();
+        admin
+            .call(Method::Pair {
+                locator: locator.clone(),
+            })
+            .await
+            .unwrap();
+        let request_id = token();
+        admin.call(queued(&request_id, 1, true)).await.unwrap();
+        admin.call(Method::Disconnect).await.unwrap();
+        fake.deny_listing_after_connect
+            .store(true, Ordering::Release);
+        let result = if interactive {
+            owner
+                .pair_interactive(1, locator, |_| async { panic!("existing bond prompted") })
+                .await
+                .map(|_| ())
+        } else {
+            admin.call(Method::Connect).await.map(|_| ())
+        };
+        assert!(matches!(result, Err(Error::Offline)));
+        assert!(!fake.listing_pending.load(Ordering::Acquire));
+        let status = admin.call(Method::Status).await.unwrap();
+        assert!(status["paused"] == true && status["map"] == false);
+        assert!(status["denial_stage"] == "listing");
+        // No recovery tick can repair a missing pause before shutdown.
+        server.stop().await;
+        *fake.status.lock().unwrap() = Status::default();
+        let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+        server.service.open(Mode::Existing, false).await.unwrap();
+        assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+        assert!(!server.service.recovery_tick().await);
+        server.service.dispatch_queued(server.policy.clone()).await;
+        assert_eq!(fake.connects.load(Ordering::Acquire), 2);
+        assert_eq!(fake.attempts.load(Ordering::Acquire), 0);
+        let receipt = admin
+            .call(Method::Receipt {
+                request_id,
+                revision: 1,
+            })
+            .await
+            .unwrap();
+        assert!(receipt["status"] == "queued");
+        server.stop().await;
+    }
 }

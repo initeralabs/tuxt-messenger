@@ -21,6 +21,8 @@ impl Session {
                         | Method::RefreshContactsWithEmail { .. }
                         | Method::Devices
                         | Method::Discover { .. }
+                        | Method::PairInteractive { .. }
+                        | Method::ConfirmPair { .. }
                         | Method::CancelPair { .. }
                         | Method::History { .. }
                         | Method::Drafts { .. }
@@ -54,6 +56,8 @@ impl Session {
             Method::Watch { .. } | Method::Send { .. } if multiple => Err(Error::Expired),
             Method::History { revision, .. }
             | Method::Drafts { revision }
+            | Method::PairInteractive { revision, .. }
+            | Method::ConfirmPair { revision, .. }
             | Method::CancelPair { revision }
             | Method::Outbox { revision, .. }
             | Method::Receipt { revision, .. }

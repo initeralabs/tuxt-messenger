@@ -18,6 +18,19 @@ def require(ok):
         raise RuntimeError
 
 
+def access_denial(status):
+    """Return only fixed receive-side categories, including for older daemons."""
+    flag = status.get("permission_required")
+    require(type(flag) is bool)
+    if not flag:
+        return None
+    stage = status.get("denial_stage")
+    for label in ("blocked", "handshake", "navigation", "notifications", "listing"):
+        if stage == label:
+            return label
+    return "unknown"
+
+
 def swap_disabled():
     # Check the effective unit setting before reading any device properties.
     cgroup, = (line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines()
@@ -37,13 +50,14 @@ def restricted():
     return True
 
 
-def cached_locator(live=False, *, monitor=False, allow_unresolved=False, power_check=False, admission=False):
+def cached_locator(live=False, *, monitor=False, allow_unresolved=False, power_check=False, admission=False, expected=None):
+    require(expected is None or live)
     if not live:
         return _snapshot(monitor=monitor, power_check=power_check)
     try:
-        identity, resolved = _snapshot(live=True)
+        identity, resolved = _snapshot(live=True, expected=expected)
         if admission or not allow_unresolved:
-            wait_services(identity, resolved, lambda: _snapshot(live=True))
+            wait_services(identity, resolved, lambda: _snapshot(live=True, expected=expected))
         return identity[-1]
     except Exception:
         print("link_readiness=unavailable", flush=True)
@@ -67,7 +81,7 @@ def wait_services(identity, resolved, sample):
     print("link_readiness=" + ("resolved" if resolved else "direct_verification_required"), flush=True)
 
 
-def _snapshot(live=False, *, monitor=False, power_check=False):
+def _snapshot(live=False, *, monitor=False, power_check=False, expected=None):
     # Same default adapter and unique paired MAP candidate as the earlier probes.
     # Never discover devices, activate BlueZ or reveal raw properties.
     reply = subprocess.run([
@@ -88,6 +102,10 @@ def _snapshot(live=False, *, monitor=False, power_check=False):
             if any(u.lower() == "00001132-0000-1000-8000-00805f9b34fb"
                    for u in dev.get("UUIDs", {}).get("data", [])):
                 candidates.append((path, dev))
+    if expected is not None:
+        require(live and re.fullmatch(rb"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", expected))
+        candidates = [(path, dev) for path, dev in candidates
+                      if dev["Address"]["data"].upper().encode() == expected.upper()]
     (path, phone), = candidates
     require(phone["Bonded"]["data"] is True and phone["Blocked"]["data"] is False)
     if live:
