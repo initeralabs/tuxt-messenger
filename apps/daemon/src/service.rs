@@ -693,16 +693,33 @@ impl Service {
             let _ = self.phone.disconnect().await;
             return Err(storage(e));
         }
-        if !first && let Err(e) = store.set_paused(scope, false).await {
-            let _ = self.phone.disconnect().await;
-            return Err(storage(e));
-        }
+        self.finish_open(store, scope).await?;
         Ok(json!({"connected":true}))
+    }
+
+    // The caller holds the session lock through the final vault check and
+    // this commit. The provider can still lose MAP or refuse the first
+    // listing independently. Check again after the write, before releasing
+    // the lock to recovery or queue dispatch.
+    async fn finish_open(&self, store: &Store, scope: Scope) -> Result<(), Error> {
+        if self.online(scope) {
+            if let Err(e) = store.set_paused(scope, false).await {
+                let _ = self.phone.disconnect().await;
+                return Err(storage(e));
+            }
+            if self.online(scope) {
+                return Ok(());
+            }
+        }
+        let paused = store.set_paused(scope, true).await;
+        let _ = self.phone.disconnect().await;
+        paused.map_err(storage)?;
+        Err(Error::Offline)
     }
 
     fn online(&self, scope: Scope) -> bool {
         let status = self.phone.status();
-        status.map && status.scope == Some(scope)
+        status.map && !status.permission_required && status.scope == Some(scope)
     }
 
     async fn send(

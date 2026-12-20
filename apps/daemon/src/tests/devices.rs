@@ -1043,3 +1043,57 @@ async fn paired_but_denied_reports_scoped_stage_without_recovery_or_dispatch() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn listing_denied_during_final_check_keeps_queue_paused_across_restart() {
+    for interactive in [true, false] {
+        let base = dir();
+        let fake = Arc::new(Fake::default());
+        let (server, mut admin, owner) = Harness::start(base.path(), fake.clone()).await;
+        let locator = synthetic_locator();
+        admin.call(Method::Setup).await.unwrap();
+        admin
+            .call(Method::Pair {
+                locator: locator.clone(),
+            })
+            .await
+            .unwrap();
+        let request_id = token();
+        admin.call(queued(&request_id, 1, true)).await.unwrap();
+        admin.call(Method::Disconnect).await.unwrap();
+        fake.deny_listing_after_connect
+            .store(true, Ordering::Release);
+        let result = if interactive {
+            owner
+                .pair_interactive(1, locator, |_| async { panic!("existing bond prompted") })
+                .await
+                .map(|_| ())
+        } else {
+            admin.call(Method::Connect).await.map(|_| ())
+        };
+        assert!(matches!(result, Err(Error::Offline)));
+        assert!(!fake.listing_pending.load(Ordering::Acquire));
+        let status = admin.call(Method::Status).await.unwrap();
+        assert!(status["paused"] == true && status["map"] == false);
+        assert!(status["denial_stage"] == "listing");
+        // No recovery tick can repair a missing pause before shutdown.
+        server.stop().await;
+        *fake.status.lock().unwrap() = Status::default();
+        let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+        server.service.open(Mode::Existing, false).await.unwrap();
+        assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+        assert!(!server.service.recovery_tick().await);
+        server.service.dispatch_queued(server.policy.clone()).await;
+        assert_eq!(fake.connects.load(Ordering::Acquire), 2);
+        assert_eq!(fake.attempts.load(Ordering::Acquire), 0);
+        let receipt = admin
+            .call(Method::Receipt {
+                request_id,
+                revision: 1,
+            })
+            .await
+            .unwrap();
+        assert!(receipt["status"] == "queued");
+        server.stop().await;
+    }
+}

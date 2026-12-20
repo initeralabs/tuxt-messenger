@@ -87,10 +87,7 @@ impl Service {
             return Err(error);
         }
         // The commit point. Losing the final response can leave a live link.
-        if let Err(error) = store.set_paused(route.scope, false).await {
-            let _ = self.phone.disconnect().await;
-            return Err(storage(error));
-        }
+        self.finish_open(store, route.scope).await?;
         Ok(json!({"revision":revision,"connected":true}))
     }
 

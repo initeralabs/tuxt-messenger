@@ -57,6 +57,8 @@ pub(crate) struct Fake {
     pause: AtomicBool,
     lock_before_write: AtomicBool,
     deny_map_on_fetch: AtomicBool,
+    deny_listing_after_connect: AtomicBool,
+    listing_pending: AtomicBool,
     deny_put: AtomicBool,
     deny_return_to_inbox: AtomicBool,
     before_guard: Option<Arc<Notify>>,
@@ -85,6 +87,11 @@ impl Vault for Fake {
             let mut status = self.status.lock().unwrap();
             status.map = false;
             status.permission_required = true;
+        }
+        if self.listing_pending.swap(false, Ordering::AcqRel) {
+            let mut status = self.status.lock().unwrap();
+            status.map = false;
+            status.deny(tuxt_bluetooth::Denial::Listing);
         }
         let mut key = self.key.lock().unwrap();
         if mode == Mode::Create {
@@ -145,6 +152,13 @@ impl Phone for Fake {
             return Err(Error::Offline);
         }
         s.map = true;
+        if self
+            .deny_listing_after_connect
+            .swap(false, Ordering::AcqRel)
+        {
+            // Connect acknowledges MAP before the first inbox scan completes.
+            self.listing_pending.store(true, Ordering::Release);
+        }
         Ok(())
     }
     async fn interactive(
@@ -172,7 +186,14 @@ impl Phone for Fake {
         self.connect(route, false).await
     }
     async fn disconnect(&self) -> Result<(), Error> {
-        *self.status.lock().unwrap() = Status::default();
+        let mut status = self.status.lock().unwrap();
+        // Match the provider's scoped denial across link cleanup.
+        if status.permission_required {
+            status.map = false;
+            status.mns = false;
+        } else {
+            *status = Status::default();
+        }
         Ok(())
     }
     async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error> {
