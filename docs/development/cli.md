@@ -105,15 +105,34 @@ GUI-only SDK additions to v2 require a matching daemon build.
 - `drafts.list` takes the selection revision and returns up to 100 active
   recipients plus a truncation flag. Fetch each draft by revision before
   editing. Deleted drafts retain their revision but disappear from this list.
-- `Client::pair_interactive` consumes one v2 connection. The GUI sends
-  `devices.pair_interactive` with locator and revision. Reuse returns
-  connected and revision directly. A private prompt returns revision,
+- Classic uses `Client::pair_new` on one v2 admin socket. It sends
+  `devices.pair_new` with locator, revision and a fresh non-nil UUID `setup_id`. It requires a new bond.
+  An already paired scan result fails closed. Only the older
+  `Client::pair_interactive` method allows reuse through
+  `devices.pair_interactive`. A private prompt returns revision,
   one-use challenge and six ASCII digits as a code string. Only the next
   RPC on that socket can answer with `devices.confirm_pair`, a fresh RPC
   ID, matching revision and challenge, and an explicit approve boolean.
   The code stays out of the answer. A negative answer or socket closure
-  cancels. Prompts expire after at most 30 seconds. The final success
-  contains connected and revision. Never replay a lost response.
+  cancels. Prompts expire after at most 30 seconds. A new bond returns
+  `paired_paused: true` and revision. Only a separate reviewed connection
+  opens MAP. Only the older RPC can return `connected: true` on reuse.
+  Never replay a lost response.
+- `devices.resume_permission_setup` takes the selected revision and `setup_id` on a v2
+  admin socket after empty outbox review. It performs at most one MAP
+  handshake on a paused route. Success returns the revision with
+  `handshake: true` and `paused: true`. This does not certify permission.
+  Close the socket to cancel. Never fall back to `devices.connect` on
+  error or a missing reply.
+- Keep the same setup ID through a permission review or create a new one
+  for a standalone setup. On dismissal, `devices.release_setup` takes the
+  revision and setup ID. Only the current paused owner can release its
+  temporary connection. A stale close returns `released: false` without
+  pausing a newer session. Never substitute an unconditional disconnect.
+- On a dedicated v2 admin socket, call `devices.scan_next` with the current
+  revision repeatedly until `finished` is true. Each intermediate reply
+  carries discovery results. Close the socket to stop early. Use a new
+  socket for each scan. No scan selects or pairs a device.
 - `devices.discover` takes a scan flag. The reply includes the selection
   revision, devices and an `incomplete` flag. A device’s `signal` flag indicates
   an available signal sample during active discovery. The `phone_class` flag

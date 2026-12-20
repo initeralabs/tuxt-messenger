@@ -35,6 +35,7 @@ async fn run() -> io::Result<()> {
     let validation = mode.is_some();
     let recover_once = mode == Some("--validation-recover-once");
     let reopen = recover_once || mode == Some("--validation-reopen");
+    let setup_only = cfg!(debug_assertions) && mode == Some("--validation-permission-setup");
     let physical = mode == Some("--validation-physical");
     let operator = match mode {
         Some("--validation-gui-offline") => Some(server::Operator::Offline),
@@ -47,7 +48,7 @@ async fn run() -> io::Result<()> {
             | "--validation-receive-only",
         )
         | None => None,
-        _ if reopen || physical => None,
+        _ if reopen || physical || setup_only => None,
         _ => return Err(io::ErrorKind::PermissionDenied.into()),
     };
     if getuid().is_root() || getuid() != geteuid() {
@@ -73,7 +74,9 @@ async fn run() -> io::Result<()> {
     }
     let instance = paths::Instance::start()?;
     let cli = std::env::current_exe()?.with_file_name("tuxt");
-    let policy = Arc::new(if recover_once {
+    let policy = Arc::new(if setup_only {
+        server::Policy::permission_validation(cli)
+    } else if recover_once {
         server::Policy::recovery_validation(cli)
     } else if let Some(operation) = operator {
         server::Policy::operator_validation(cli, operation)
@@ -95,7 +98,7 @@ async fn run() -> io::Result<()> {
         Arc::new(keys::Desktop),
         Arc::new(provider),
     );
-    let service = Arc::new(if validation && operator.is_none() {
+    let service = Arc::new(if validation && operator.is_none() && !setup_only {
         service.validation()
     } else {
         service

@@ -5,8 +5,13 @@
 mod agent;
 pub use agent::{Confirmation, Prompt};
 mod discovery;
-pub use discovery::{Candidate, Discovery, candidates};
+pub use discovery::{Candidate, Discovery, candidates, scan_live};
 mod inbox;
+#[cfg(debug_assertions)]
+mod pair_trace;
+mod permission;
+mod publication;
+pub use publication::check_local_mns;
 mod sdp;
 #[cfg(test)]
 mod tests;
@@ -113,7 +118,7 @@ impl Status {
             && (!self.permission_required
                 || (mode != ConnectMode::Recovery
                     && self.paired
-                    && matches!(self.denial, Some(Denial::Handshake | Denial::Navigation))))
+                    && matches!(self.denial, Some(Denial::Handshake))))
     }
 
     fn opening(self, scope: Scope, generation: u64, mode: ConnectMode, sleep: Duration) -> Self {
@@ -133,6 +138,13 @@ impl Status {
             },
             ..Self::default()
         }
+    }
+
+    fn can_resume_hold(&self, scope: Scope, now: Duration) -> bool {
+        self.scope == Some(scope)
+            && self.paired
+            && !self.permission_required
+            && !self.slept_since_open(now)
     }
 
     fn slept_since_open(&self, now: Duration) -> bool {
@@ -188,12 +200,26 @@ type Reply<T> = oneshot::Sender<Result<T>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectMode {
     Pair,
+    PairNew,
     Explicit,
     Recovery,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairOutcome {
+    PairedPaused,
+    Connected,
+}
+
 enum Command {
-    Connect(String, Scope, ConnectMode, Option<Prompt>, Reply<()>),
+    Connect(
+        String,
+        Scope,
+        ConnectMode,
+        Option<Prompt>,
+        Reply<PairOutcome>,
+    ),
+    PermissionSetup(String, Scope, Reply<()>),
     Sync(Reply<()>),
     Contacts(bool, Reply<Vec<(String, String)>>),
     Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
@@ -233,16 +259,34 @@ impl Provider {
         };
         self.request(|tx| Command::Connect(locator, scope, mode, None, tx))
             .await
+            .map(|_| ())
     }
 
-    pub async fn interactive(&self, locator: String, scope: Scope, prompt: Prompt) -> Result<()> {
-        self.request(|tx| Command::Connect(locator, scope, ConnectMode::Pair, Some(prompt), tx))
+    pub async fn interactive(
+        &self,
+        locator: String,
+        scope: Scope,
+        prompt: Prompt,
+        new_only: bool,
+    ) -> Result<PairOutcome> {
+        let mode = if new_only {
+            ConnectMode::PairNew
+        } else {
+            ConnectMode::Pair
+        };
+        self.request(|tx| Command::Connect(locator, scope, mode, Some(prompt), tx))
+            .await
+    }
+
+    pub async fn permission_setup(&self, locator: String, scope: Scope) -> Result<()> {
+        self.request(|tx| Command::PermissionSetup(locator, scope, tx))
             .await
     }
 
     pub async fn recover(&self, locator: String, scope: Scope) -> Result<()> {
         self.request(|tx| Command::Connect(locator, scope, ConnectMode::Recovery, None, tx))
             .await
+            .map(|_| ())
     }
 
     pub async fn sync(&self) -> Result<()> {
@@ -400,11 +444,15 @@ async fn run(
     let mut poll = interval(Duration::from_secs(60));
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut generation = 0;
-    let mut pending = None;
+    let mut pending: Option<transport::Pending> = None;
     loop {
         let mut event = None;
         let mut reply = None;
         let work = tokio::select! {
+            _ = transport::permission_ended(pending.as_ref()) => {
+                pending.take();
+                continue;
+            }
             command = queue.recv() => Work::Command(command),
             Some(callback) = incoming.recv() => Work::Callback(callback),
             _ = poll.tick(), if link.is_some() => Work::Poll,
@@ -423,9 +471,17 @@ async fn run(
                         let _ = tx.send(Err(Error));
                         continue;
                     }
+                    let previous = *updates.borrow();
+                    if mode == ConnectMode::Explicit
+                        && pending.as_ref().is_some_and(|p| p.hold.is_some())
+                        && !previous.can_resume_hold(scope, suspend_time())
+                    {
+                        pending.take();
+                        let _ = tx.send(Err(Error));
+                        continue;
+                    }
                     generation += 1;
                     link.take();
-                    let previous = *updates.borrow();
                     updates.send_replace(previous.opening(scope, generation, mode, suspend_time()));
                     let opening = transport::connect(
                         locator,
@@ -440,7 +496,7 @@ async fn run(
                     // Never announce readiness or start a scan on that link.
                     let opened = tokio::select! {
                         biased;
-                        _ = tx.closed(), if mode==ConnectMode::Pair => {
+                        _ = tx.closed(), if matches!(mode, ConnectMode::Pair | ConnectMode::PairNew) => {
                             // Dropping bluer's pair future requests CancelPairing.
                             pending.take();
                             offline(&mut link,&updates);
@@ -450,7 +506,13 @@ async fn run(
                     };
                     let resumed = updates.borrow().slept_since_open(suspend_time());
                     match opened {
-                        Ok(Ok(new)) if !resumed => link = Some(new),
+                        Ok(Ok(Some(new))) if !resumed => link = Some(new),
+                        Ok(Ok(None)) if !resumed => {
+                            if tx.send(Ok(PairOutcome::PairedPaused)).is_err() {
+                                pending.take();
+                            }
+                            continue;
+                        }
                         _ => {
                             if !updates.borrow().retain_advertisement(mode, resumed) {
                                 pending.take();
@@ -465,8 +527,38 @@ async fn run(
                         s.map = true;
                         s.scope = Some(scope)
                     });
-                    let _ = tx.send(Ok(()));
+                    let _ = tx.send(Ok(PairOutcome::Connected));
                     poll.reset();
+                }
+                Some(Command::PermissionSetup(locator, scope, mut tx)) => {
+                    let previous = *updates.borrow();
+                    if link.is_some()
+                        || (pending.as_ref().is_some_and(|p| p.hold.is_some())
+                            && !previous.can_resume_hold(scope, suspend_time()))
+                    {
+                        pending.take();
+                        let _ = tx.send(Err(Error));
+                        continue;
+                    }
+                    generation += 1;
+                    updates.send_replace(previous.opening(
+                        scope,
+                        generation,
+                        ConnectMode::Explicit,
+                        suspend_time(),
+                    ));
+                    let result = tokio::select! {
+                        biased;
+                        _ = tx.closed() => Err(Error),
+                        result = timeout(Duration::from_secs(20), transport::permission_setup(locator, &mut pending, &updates)) =>
+                            result.unwrap_or(Err(Error)),
+                    };
+                    let ok = result.is_ok() && !updates.borrow().slept_since_open(suspend_time());
+                    if tx.send(ok.then_some(()).ok_or(Error)).is_err() || !ok {
+                        pending.take();
+                    }
+                    // Never publish readiness or fall through to the initial scan.
+                    continue;
                 }
                 Some(Command::Disconnect(tx)) => {
                     pending.take();

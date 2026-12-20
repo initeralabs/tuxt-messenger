@@ -37,6 +37,59 @@ fn classic_filter() -> DiscoveryFilter {
     }
 }
 
+/// Refresh cached properties during a single continuous Classic inquiry.
+/// Dropping this future releases the discovery stream, including during reads.
+pub async fn scan_live(updates: mpsc::Sender<Discovery>) -> Result<()> {
+    let session = bluer::Session::new().await.map_err(|_| Error)?;
+    let adapter = session.default_adapter().await.map_err(|_| Error)?;
+    if !adapter.is_powered().await.map_err(|_| Error)? {
+        return Err(Error);
+    }
+    let known = adapter
+        .device_addresses()
+        .await
+        .map_err(|_| Error)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    adapter
+        .set_discovery_filter(classic_filter())
+        .await
+        .map_err(|_| Error)?;
+    let discovery = adapter.discover_devices().await.map_err(|_| Error)?;
+    tokio::pin!(discovery);
+    stream_inquiry(&mut discovery, || async {
+        let current = adapter.device_addresses().await.map_err(|_| Error)?;
+        let snapshot = inspect(&adapter, current, Some(known.clone())).await;
+        updates.send(snapshot).await.map_err(|_| Error)
+    })
+    .await
+}
+
+async fn stream_inquiry<F: Future<Output = Result<()>>>(
+    events: &mut (impl Stream<Item = AdapterEvent> + Unpin),
+    mut refresh: impl FnMut() -> F,
+) -> Result<()> {
+    let inquiry = wait_for_inquiry(events);
+    tokio::pin!(inquiry);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut inquiry => {
+                result?;
+                break;
+            },
+            result = async {
+                refresh().await?;
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                Ok::<(), Error>(())
+            } => result?,
+        }
+    }
+    // The deadline may have interrupted a property read or fallen between
+    // snapshots. Include late arrivals before reporting a completed scan.
+    refresh().await
+}
+
 async fn enumerate(scan: bool) -> Result<Discovery> {
     let session = bluer::Session::new().await.map_err(|_| Error)?;
     let adapter = session.default_adapter().await.map_err(|_| Error)?;
@@ -214,6 +267,36 @@ fn display_name(address: Address, preferred: Option<String>, fallback: Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn live_scan_publishes_a_final_snapshot_only_after_normal_expiry() {
+        let start = tokio::time::Instant::now();
+        let visible = std::cell::Cell::new(None);
+        let late = Address([2; 6]);
+        let events = stream::once(async {
+            tokio::time::sleep(INQUIRY - Duration::from_millis(1)).await;
+            visible.set(Some(late));
+            AdapterEvent::DeviceAdded(late)
+        })
+        .chain(stream::pending());
+        tokio::pin!(events);
+        let mut samples = Vec::new();
+        stream_inquiry(&mut events, || {
+            samples.push((start.elapsed(), visible.get()));
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(samples.first(), Some(&(Duration::ZERO, None)));
+        assert_eq!(samples.last(), Some(&(INQUIRY, Some(late))));
+        assert!(
+            stream_inquiry(&mut stream::empty(), || async {
+                panic!("interrupted scan refreshed")
+            })
+            .await
+            .is_err()
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn full_cache_does_not_end_inquiry_before_late_device() {

@@ -1018,14 +1018,14 @@ fn shared_email_and_formatted_numbers_do_not_select_an_arbitrary_name() {
 
 #[tokio::test]
 async fn map_setup_distinguishes_access_refusals_from_callback_readiness() {
-    // CONNECT, three SETPATHs, notification registration. No operation may
+    // CONNECT, notification registration, three SETPATHs. No operation may
     // follow a refusal. The peer never supplies an inbound MNS connection.
     for (step, expected) in [
         (0, Some("handshake")),
-        (1, Some("navigation")),
+        (1, Some("notifications")),
         (2, Some("navigation")),
         (3, Some("navigation")),
-        (4, Some("notifications")),
+        (4, Some("navigation")),
         (5, None),
     ] {
         for refusal in [0xc1, 0xc3] {
@@ -1037,7 +1037,7 @@ async fn map_setup_distinguishes_access_refusals_from_callback_readiness() {
             });
             let server = async move {
                 let mut peer = Codec::new(peer, 4096, 4096).unwrap();
-                for (index, code) in [0x80, 0x85, 0x85, 0x85, 0x82].into_iter().enumerate() {
+                for (index, code) in [0x80, 0x82, 0x85, 0x85, 0x85].into_iter().enumerate() {
                     assert_eq!(peer.read().await.unwrap().code, code);
                     if index == step {
                         peer.write(refusal, &[]).await.unwrap();
@@ -1050,7 +1050,7 @@ async fn map_setup_distinguishes_access_refusals_from_callback_readiness() {
                 assert!(peer.read().await.is_err());
             };
             let desktop = async {
-                let client = transport::open_inbox(stream, &updates).await?;
+                let client = transport::open_mas(stream, &updates).await?;
                 transport::register_notifications(client, &updates).await?;
                 Ok::<(), Error>(())
             };
@@ -1062,7 +1062,7 @@ async fn map_setup_distinguishes_access_refusals_from_callback_readiness() {
             assert_eq!(status.permission_required, expected.is_some());
             if expected.is_some() {
                 for mode in [ConnectMode::Pair, ConnectMode::Explicit] {
-                    assert_eq!(status.retain_advertisement(mode, false), step < 4);
+                    assert_eq!(status.retain_advertisement(mode, false), step == 0);
                     assert!(!status.retain_advertisement(mode, true));
                 }
                 assert!(!status.retain_advertisement(ConnectMode::Recovery, false));
@@ -1079,4 +1079,100 @@ fn blocked_or_unpaired_device_cannot_keep_a_denied_advertisement() {
     state.paired = true;
     state.deny(Denial::Blocked);
     assert!(!state.retain_advertisement(ConnectMode::Explicit, false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn interactive_pairing_waits_for_local_mns_not_mas() {
+    let mas = bluer::Uuid::from_u128(0x00001132_0000_1000_8000_00805f9b34fb);
+    let mns = bluer::Uuid::from_u128(0x00001133_0000_1000_8000_00805f9b34fb);
+    let mut samples = [None, Some([mas].into()), Some([mns].into())].into_iter();
+    transport::await_mns_publication(|| std::future::ready(Ok(samples.next().unwrap())))
+        .await
+        .unwrap();
+    assert_eq!(samples.len(), 0);
+    // A later check must not rely on the previously observed UUID.
+    assert_eq!(
+        transport::await_mns_publication(|| async { Ok(Some([mas].into())) }).await,
+        Err(Error)
+    );
+    assert_eq!(
+        transport::await_mns_publication(std::future::pending).await,
+        Err(Error)
+    );
+    let mut reads = 0;
+    assert_eq!(
+        transport::await_mns_publication(|| {
+            reads += 1;
+            std::future::ready(Err(Error))
+        })
+        .await,
+        Err(Error)
+    );
+    assert_eq!(reads, 1);
+}
+
+#[test]
+fn mns_registration_matches_authenticated_rfcomm_record() {
+    let profile = transport::mns_profile();
+    assert_eq!(profile.uuid, transport::MNS_UUID);
+    assert_eq!(profile.role, Some(bluer::rfcomm::Role::Server));
+    assert_eq!(profile.require_authentication, Some(true));
+    assert_eq!(profile.channel, Some(17));
+    assert_eq!(profile.version, Some(0x0101));
+    assert_eq!(profile.psm, None);
+    assert_eq!(
+        profile.service_record.as_deref(),
+        Some(include_str!("mns.xml"))
+    );
+}
+
+#[tokio::test]
+async fn setup_only_sends_one_mas_connect_and_closes_without_selecting_a_folder() {
+    for (reply, close) in [(0xa0, 0xa0), (0xc1, 0), (0xc3, 0), (0xa0, 0xc3), (0xa0, 0)] {
+        let (stream, peer) = duplex(512);
+        let (updates, state) = watch::channel(Status::default());
+        let server = async move {
+            let mut peer = Codec::new(peer, 4096, 4096).unwrap();
+            let connect = peer.read().await.unwrap();
+            assert_eq!(connect.code, 0x80);
+            assert_eq!(&connect.payload[4..7], &[0x46, 0, 19]);
+            assert_eq!(
+                &connect.payload[7..],
+                &0xbb582b40_420c_11db_b0de_0800200c9a66_u128.to_be_bytes()
+            );
+            let params = [16, 0, 16, 0, 0xcb, 0, 0, 0, 1];
+            peer.write(reply, if close == 0 { &[] } else { &params })
+                .await
+                .unwrap();
+            if close != 0 {
+                let disconnect = peer.read().await.unwrap();
+                assert_eq!(disconnect.code, 0x81);
+                assert_eq!(disconnect.payload, &params[4..]);
+                peer.write(close, &[]).await.unwrap();
+            }
+            assert!(peer.read().await.is_err());
+        };
+        let (result, ()) = tokio::join!(transport::permission_handshake(stream, &updates), server);
+        assert_eq!(result.is_ok(), close == 0xa0);
+        let status = *state.borrow();
+        assert!(!status.map && !status.mns && !status.pbap);
+        assert_eq!(
+            status.denial_stage(),
+            (reply != 0xa0).then_some("handshake")
+        );
+    }
+}
+
+#[test]
+fn only_the_current_uninterrupted_paired_scope_can_resume_a_hold() {
+    let selected = scope();
+    let now = Duration::from_secs(2);
+    let mut state = Status::default().opening(selected, 1, ConnectMode::PairNew, now);
+    assert!(!state.can_resume_hold(selected, now));
+    state.paired = true;
+    assert!(state.can_resume_hold(selected, now));
+    assert!(!state.can_resume_hold(scope(), now));
+    assert!(!state.can_resume_hold(selected, now + Duration::from_secs(1)));
+    state.deny(Denial::Handshake);
+    assert!(!state.can_resume_hold(selected, now));
 }

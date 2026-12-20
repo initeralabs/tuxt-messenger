@@ -49,10 +49,26 @@ Only the saved, selected locator at the reviewed revision is eligible.
 The daemon serializes the opening with dispatch, holds the selection
 stable and persists a pause before requesting the provider. It checks
 the vault and peer again before revealing a challenge, approving it and
-resuming. Shutdown, lost ownership and failed comparison leave the route
+completing the exchange. Classic requires a new bond for this RPC and
+rejects stale unpaired rows. A new bond keeps the persisted pause and MNS
+advertisement while the user enables notifications. Only explicit resume
+after outbox review opens MAP. Shutdown, lost ownership and failed comparison leave the route
 paused. A completed connection can win a race with late cancellation.
 Check both connection and bond state after interruption. No prompt is
 stored or broadcast. Validation modes and integrations have no access.
+
+The separate [permission setup operation](../research/ios-map-permissions.md)
+requires v2 admin access, the selected revision, a paused route and an
+empty outbox. The daemon excludes new intents and ordinary connection
+requests during the handshake. This operation never clears the pause,
+installs an active session or authorizes recovery. A fresh outbox review,
+permission confirmation and ordinary Resume are separate GUI actions.
+
+The debug-only `--validation-permission-setup` mode requires an isolated
+temporary root. It allows the sibling CLI to provision a paused selection,
+check status and outbox, request setup once at revision 1 and disconnect.
+It starts no recovery worker. The [private runner](m4.md#existing-bond-permission-setup--switch-appeared)
+handles target verification, confirmation and cleanup.
 
 For the legacy CLI flow a second v2 socket can cancel an explicit
 Pair at its current selection revision. The daemon discards the opening

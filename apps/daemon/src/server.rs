@@ -40,6 +40,7 @@ pub struct Policy {
     grants: AtomicU8,
     contact_refresh_used: Option<(bool, AtomicBool)>,
     validation_connect_used: Option<AtomicBool>,
+    permission_only: bool,
     recovery_only: bool,
     gui_check: bool,
 }
@@ -52,6 +53,7 @@ impl Policy {
             integration: None,
             contact_refresh_used: None,
             validation_connect_used: None,
+            permission_only: false,
             recovery_only: false,
             gui_check: false,
             grants: AtomicU8::new(STATUS | READ | SEND | ADMIN | WATCH),
@@ -66,6 +68,7 @@ impl Policy {
             grants: AtomicU8::new(STATUS | READ | ADMIN),
             contact_refresh_used: None,
             validation_connect_used: Some(AtomicBool::new(false)),
+            permission_only: false,
             recovery_only: false,
             gui_check: false,
         }
@@ -94,6 +97,13 @@ impl Policy {
         }
     }
 
+    pub fn permission_validation(cli: PathBuf) -> Self {
+        Self {
+            permission_only: true,
+            ..Self::validation(cli)
+        }
+    }
+
     pub fn recovery_validation(cli: PathBuf) -> Self {
         Self {
             recovery_only: true,
@@ -106,6 +116,24 @@ impl Policy {
         let Some(used) = &self.validation_connect_used else {
             return true;
         };
+        if self.permission_only {
+            // No GUI, pairing, full connection, mailbox or submission operations.
+            return match method {
+                Method::Hello { version: 2 }
+                | Method::Setup
+                | Method::Status
+                | Method::Devices
+                | Method::Outbox { revision: 1, .. }
+                | Method::Disconnect => true,
+                Method::SaveDevice { .. } | Method::SelectDevice { revision: 0, .. } => {
+                    !used.load(Ordering::Acquire)
+                }
+                Method::ResumePermissionSetup { revision: 1, .. } => {
+                    !used.swap(true, Ordering::AcqRel)
+                }
+                _ => false,
+            };
+        }
         if let Some((email, refresh)) = &self.contact_refresh_used
             && matches!(
                 (email, method),
@@ -275,7 +303,11 @@ fn required(method: &Method) -> u8 {
         Method::Contacts { refresh: true } | Method::RefreshContactsWithEmail { .. } => {
             ADMIN | READ
         }
-        Method::Discover { .. }
+        Method::ScanNext { .. }
+        | Method::Discover { .. }
+        | Method::ReleaseSetup { .. }
+        | Method::ResumePermissionSetup { .. }
+        | Method::PairNew { .. }
         | Method::PairInteractive { .. }
         | Method::ConfirmPair { .. }
         | Method::CancelPair { .. }
@@ -339,7 +371,17 @@ async fn connection(
                 }
                 Method::Hello { .. } => Err(Error::Version),
                 _ if session.version == 0 => Err(Error::Version),
-                method @ Method::PairInteractive { .. } => {
+                method @ (Method::ScanNext { .. } | Method::ResumePermissionSetup { .. }) => {
+                    // Dropping the SDK socket cancels a scan or setup handshake.
+                    let mut byte = [0];
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => break,
+                        _ = tokio::io::AsyncReadExt::read(&mut stream, &mut byte) => break,
+                        reply = service.handle(method, &policy, &mut session) => reply,
+                    }
+                }
+                method @ (Method::PairInteractive { .. } | Method::PairNew { .. }) => {
                     let peer = crate::service::PairPeer {
                         stream: &mut stream,
                         policy: &policy,
@@ -420,6 +462,21 @@ pub async fn serve(
 
 #[test]
 fn validation_restricts_methods_and_never_retries() {
+    let setup = Policy::permission_validation(PathBuf::new());
+    assert!(!setup.can_send());
+    assert!(!setup.admit_method(&Method::Connect));
+    assert!(!setup.admit_method(&Method::ResumePermissionSetup {
+        revision: 2,
+        setup_id: String::new()
+    }));
+    assert!(!setup.admit_method(&Method::Contacts { refresh: false }));
+    assert!(!setup.admit_method(&Method::Conversations));
+    assert!(setup.admit_method(&Method::ResumePermissionSetup {
+        revision: 1,
+        setup_id: String::new()
+    }));
+    assert!(!setup.admit_method(&Method::Connect));
+    assert!(setup.admit_method(&Method::Disconnect));
     let contacts = Policy::contact_validation(PathBuf::new(), false);
     let email = Policy::contact_validation(PathBuf::new(), true);
     let opt_in = Method::RefreshContactsWithEmail { revision: 1 };
@@ -445,8 +502,22 @@ fn validation_restricts_methods_and_never_retries() {
     assert!(!gui.admit_method(&Method::Connect));
     assert!(!policy.can_send());
     for method in [
+        Method::ScanNext { revision: 0 },
         Method::Discover { scan: true },
         Method::CancelPair { revision: 0 },
+        Method::ResumePermissionSetup {
+            revision: 1,
+            setup_id: String::new(),
+        },
+        Method::ReleaseSetup {
+            revision: 1,
+            setup_id: String::new(),
+        },
+        Method::PairNew {
+            setup_id: String::new(),
+            locator: String::new(),
+            revision: 0,
+        },
         Method::PairInteractive {
             locator: String::new(),
             revision: 0,
@@ -482,6 +553,7 @@ fn validation_restricts_methods_and_never_retries() {
             revision: 1,
         },
     ] {
+        assert!(!setup.admit_method(&method));
         if matches!(method, Method::Messages { .. }) {
             assert!(offline.admit_method(&method) && immediate.admit_method(&method));
             assert!(!policy.admit_method(&method) && !gui.admit_method(&method));

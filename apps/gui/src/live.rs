@@ -93,6 +93,7 @@ pub struct Live {
     list_limit: Cell<usize>,
     history_limit: Cell<usize>,
     busy: Cell<bool>,
+    setup_attempt: Cell<Option<i64>>,
     dialog: RefCell<Option<gtk::Window>>,
     drafts: RefCell<compose::Drafts>,
 }
@@ -181,6 +182,7 @@ impl Live {
             list_limit: Cell::new(100),
             history_limit: Cell::new(100),
             busy: Cell::default(),
+            setup_attempt: Cell::default(),
             dialog: RefCell::default(),
             drafts: RefCell::default(),
         });
@@ -1153,6 +1155,13 @@ pub(super) fn exercise() {
             .as_ref()
             .is_some_and(|w| find(w.upcast_ref(), "Cancel queued message").is_some())
     });
+    assert!(
+        find(
+            ui.dialog.borrow().as_ref().unwrap().upcast_ref(),
+            "Resume for permission setup"
+        )
+        .is_none()
+    );
     click("Cancel queued message");
     wait_for(|| CANCELS.load(SeqCst) == 1 && !ui.busy.get());
     buffer.set_text("β");
@@ -1214,7 +1223,7 @@ pub(super) fn exercise() {
     assert!(ui.drafts.borrow().is_empty() && ui.target.borrow().is_none());
     assert_eq!(SAVES.load(SeqCst), saves);
     click("Choose phone");
-    click("Scan nearby");
+    click("Start scan");
     let dialog_has = |label: &str| {
         ui.dialog
             .borrow()
@@ -1222,11 +1231,23 @@ pub(super) fn exercise() {
             .is_some_and(|w| find(w.upcast_ref(), label).is_some())
     };
     let choice = "Phone · Unpaired · Signal detected\nFixture\nTest";
-    wait_for(|| dialog_has(choice));
-    let summary = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
-        .and_then(|widget| widget.first_child())
-        .and_downcast::<Label>();
-    assert!(summary.is_some_and(|label| label.text().contains("incomplete")));
+    let early = "Device · Paired · Signal unknown\nFixture\nEarly";
+    wait_for(|| dialog_has(early) && dialog_has("Stop scan"));
+    wait_for(|| SCAN_WAITING.load(SeqCst) == 1);
+    let early_button = find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), early).unwrap();
+    assert!(early_button.grab_focus());
+    click("Stop scan");
+    wait_for(|| dialog_has("Start scan"));
+    assert!(dialog_has(early));
+    click("Start scan");
+    wait_for(|| dialog_has(early) && dialog_has("Stop scan"));
+    wait_for(|| SCAN_WAITING.load(SeqCst) == 2);
+    let retained = find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), early).unwrap();
+    assert!(retained.grab_focus());
+    SCAN_GATE.notify_waiters();
+    wait_for(|| dialog_has(choice) && dialog_has("Start scan"));
+    assert!(!dialog_has("Device · Unpaired · Signal unknown\nOld\nLate"));
+    assert!(!dialog_has(early));
     assert!(dialog_has(
         "Device · Unpaired · Signal unknown\nOther\nTest"
     ));
@@ -1234,10 +1255,14 @@ pub(super) fn exercise() {
         "Device · Paired · Signal unknown\nSaved\nName unavailable"
     ));
     assert_eq!(REVISION.load(SeqCst), 2);
-    click(choice);
-    wait_for(|| ui.current(3) && dialog_has("Pair or reuse and connect"));
+    assert_eq!(
+        find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), choice),
+        Some(retained.clone())
+    );
+    retained.emit_clicked();
+    wait_for(|| ui.current(3) && dialog_has("Pair and review permissions"));
     assert_eq!(PAIRS.load(SeqCst), 0);
-    click("Pair or reuse and connect");
+    click("Pair and review permissions");
     wait_for(|| dialog_has("Codes match"));
     let focus = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
         .and_then(|widget| widget.first_child())
@@ -1276,16 +1301,92 @@ pub(super) fn exercise() {
     assert!(guidance.wraps() && guidance.text().contains(setup::IPHONE_ACCESS));
     assert!(guidance.text().contains("Once paired"));
     FINISH_PAIR.notify_one();
-    wait_for(|| !ui.busy.get() && ui.access.is_visible());
-    assert!(ui.review_access.is_visible());
-    assert!(ui.review_access.grab_focus() && ui.review_access.activate());
+    wait_for(|| APPROVALS.load(SeqCst) == 1 && !ui.busy.get());
+    wait_for(|| dialog_has("Review outbox before connecting"));
+    assert_eq!(RESUMES.load(SeqCst), 0);
+    click("Review outbox before connecting");
     wait_for(|| dialog_has("Resume selected phone"));
-    assert!(!dialog_has("Pair or reuse and connect"));
-    assert_eq!(CONNECTS.load(SeqCst), 0);
+    assert_eq!(RESUMES.load(SeqCst), 0);
+    let controls = || {
+        let dialog = ui.dialog.borrow();
+        let resume = find(
+            dialog.as_ref().unwrap().upcast_ref(),
+            "Resume selected phone",
+        )
+        .unwrap();
+        let check = resume
+            .prev_sibling()
+            .and_downcast::<gtk::CheckButton>()
+            .unwrap();
+        assert_eq!(
+            check.label().as_deref(),
+            Some("I’ve enabled Show Notifications")
+        );
+        assert!(!check.is_active() && !resume.is_sensitive());
+        (check, resume)
+    };
+    let (check, _) = controls();
+    assert_eq!(SETUP_HANDSHAKES.load(SeqCst), 0);
+    let setup = "Resume for permission setup";
+    let setup_button = find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), setup).unwrap();
+    check.activate();
+    assert!(!setup_button.is_sensitive());
+    setup_button.emit_clicked();
+    assert!(!ui.busy.get());
+    check.activate();
+    assert!(setup_button.is_sensitive());
+    setup_button.emit_clicked();
+    setup_button.emit_clicked();
+    wait_for(|| dialog_has("Review outbox again") && !ui.busy.get());
+    assert_eq!(SETUP_HANDSHAKES.load(SeqCst), 1);
+    assert_eq!(RESUMES.load(SeqCst), 0);
+    assert!(!dialog_has("Resume selected phone"));
+    click("Review outbox again");
+    wait_for(|| dialog_has("Resume selected phone"));
+    assert!(!dialog_has(setup));
+    let (check, resume) = controls();
+    resume.emit_clicked();
+    assert!(!ui.busy.get());
+    check.activate();
+    assert!(resume.is_sensitive());
+    check.activate();
+    assert!(!resume.is_sensitive());
+    check.activate();
+    assert_eq!(SETUP_RELEASES.load(SeqCst), 0);
+    let review = ui.dialog.borrow().clone().unwrap();
+    review.close();
+    wait_for(|| SETUP_RELEASES.load(SeqCst) == 1 && !ui.busy.get());
+    // Simulate two independent launches on a paused existing bond.
+    // Neither an interrupted response nor Cancel may continue to Resume.
+    for count in [2, 3] {
+        ui.setup_attempt.set(None);
+        ui.outbox();
+        wait_for(|| dialog_has(setup));
+        click(setup);
+        wait_for(|| SETUP_HANDSHAKES.load(SeqCst) == count);
+        if count == 2 {
+            wait_for(|| dialog_has("Close setup") && !ui.busy.get());
+            assert!(!dialog_has("Review outbox again"));
+            click("Close setup");
+        } else {
+            click("Cancel setup");
+        }
+        wait_for(|| SETUP_RELEASES.load(SeqCst) == count && !ui.busy.get());
+    }
+    assert_eq!(RESUMES.load(SeqCst), 0);
+    // Reverse transition on the same locator. The retained button must
+    // now open ordinary review, never request another pairing.
+    ui.phones();
+    click("Start scan");
+    let paired = "Device · Paired · Signal unknown\nFixture\nTest";
+    wait_for(|| dialog_has(paired) && dialog_has("Start scan"));
+    click(paired);
+    wait_for(|| dialog_has("Resume selected phone"));
+    let (check, _) = controls();
+    check.activate();
+    assert_eq!(RESUMES.load(SeqCst), 0);
     click("Resume selected phone");
-    wait_for(|| CONNECTS.load(SeqCst) == 1 && !ui.busy.get() && !ui.access.is_visible());
-    assert!(!ui.review_access.is_visible());
-    assert_eq!(PAIRS.load(SeqCst), 3);
+    wait_for(|| RESUMES.load(SeqCst) == 1 && !ui.busy.get());
     for attempt in [4, 5, 6] {
         start();
         wait_for(|| PAIRS.load(SeqCst) == attempt && !ui.busy.get());
@@ -1302,8 +1403,14 @@ pub(super) fn exercise() {
     wait_for(|| ui.access.is_visible() && ui.access.text().contains("notification registration"));
     assert!(ui.access.text().contains("Show Notifications"));
     assert!(ui.access.text().contains("Paired"));
-    ACCESS_DENIED.store(false, SeqCst);
-    ui.refresh();
+    assert!(ui.review_access.is_visible());
+    assert!(ui.review_access.grab_focus() && ui.review_access.activate());
+    wait_for(|| dialog_has("Resume selected phone"));
+    let (check, _) = controls();
+    assert_eq!(RESUMES.load(SeqCst), 1);
+    check.activate();
+    click("Resume selected phone");
+    wait_for(|| RESUMES.load(SeqCst) == 2 && !ui.busy.get() && !ui.review_access.is_visible());
     wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
     assert_eq!(PAIRS.load(SeqCst), 6);
     ui.close_dialog();

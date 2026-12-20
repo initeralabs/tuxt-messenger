@@ -40,7 +40,7 @@ import time
 
 sys.path[:0] = [str(Path(d).resolve()) for d in ("tests","tools")]
 from desktop import running, wait_for
-from m3_private import access_denial, cached_locator, check_scope, disposable_bus, environment, require, restricted, swap_disabled
+from m3_private import access_denial, cached_locator, cached_objects, check_scope, disposable_bus, environment, require, restricted, swap_disabled
 
 
 def private_target(env, fixture=None):
@@ -50,12 +50,29 @@ def private_target(env, fixture=None):
     reader, writer = socket.socketpair()
     with reader, writer:
         fd = writer.fileno()
-        subprocess.run([sys.executable, "-I", "-B", "tools/m4_prompt.py", str(fd)],
+        subprocess.run([sys.executable, "-I", "-B", "tools/m4_prompt.py", str(fd), "target"],
                        input=fixture or b"", pass_fds=(fd,), env=env, timeout=165,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         writer.close()
         reader.settimeout(2)
         return reader.recv(18, socket.MSG_WAITALL)
+
+
+def bonded_paths(objects):
+    # Compare the paired set only in memory. Never print device paths.
+    return {path for path, obj in objects.items() if (phone := obj.get("org.bluez.Device1"))
+            and phone["Paired"]["data"] is True and phone["Bonded"]["data"] is True}
+
+
+def progress(status):
+    gates = set()
+    if status["map"] and status["paired"] and not status["paused"]:
+        gates.add("map")
+        if not status["gap"]:
+            gates.add("inbox_scan")
+    if status["mns"]:
+        gates.add("mns")
+    return gates
 
 
 def synchronized(status, revision):
@@ -118,7 +135,7 @@ def validate(root, locator, live, display):
                         def prompt_gone():
                             tree=subprocess.run(["swaymsg","-t","get_tree","-r"],env=gui,
                                                 capture_output=True,timeout=3,check=True)
-                            return b"Verify paired iPhone" not in tree.stdout
+                            return b"Identify test iPhone" not in tree.stdout
                         wait_for(sway, prompt_gone)
                         require("gi.repository.Gtk" not in sys.modules)
                         print("synthetic_prompt=closed",flush=True)
@@ -138,6 +155,12 @@ def validate(root, locator, live, display):
                         print("synthetic_window=closed",flush=True)
                 base=dict(initial,paired=True,map=True,mns=True,gap=False,paused=False)
                 require(synchronized(base,revision))
+                require(progress(initial)==set())
+                require(progress(dict(base,mns=False,gap=True))=={"map"})
+                require(progress(dict(base,mns=False))=={"map","inbox_scan"})
+                require(progress(base)=={"map","mns","inbox_scan"})
+                fixture={"org.bluez.Device1":{"Paired":{"data":True},"Bonded":{"data":True}}}
+                require(bonded_paths({"first":fixture,"second":fixture})=={"first","second"})
                 require(not synchronized(base,revision+1))
                 for field in ("paired","map","mns","gap","paused","locked","permission_required"):
                     require(not synchronized(dict(base,**{field:not base[field]}),revision))
@@ -157,6 +180,7 @@ def validate(root, locator, live, display):
                     time.sleep(1)
                     require(app.poll() is None)
                     print("m4_window=ready",flush=True)
+                    seen=set()
                     ready=False
                     imported=False
                     deadline=time.monotonic()+270
@@ -167,6 +191,13 @@ def validate(root, locator, live, display):
                             print("m4_permission=required",flush=True)
                             print("m4_denial_stage="+denial,flush=True)
                             sys.exit(1)
+                        if mode=="--verified-live":
+                            require(not status["pbap"] and not status["ancs"])
+                            gates=progress(status)
+                            for gate in sorted(gates-seen):
+                                print(f"m4_{gate}=ready",flush=True)
+                            require((seen & {"map","mns"}) <= gates)
+                            seen.update(gates)
                         if ready:
                             require(status["map"] and status["mns"] and not status["paused"])
                         elif synchronized(status,revision):
@@ -242,11 +273,18 @@ try:
         if mode in ("--check-only","--verified-check-only"):
             print("m4_prerequisites=pass")
             sys.exit(0)
-    stage="session"
-    with tempfile.TemporaryDirectory(prefix="tuxt-check-",dir="/dev/shm") as directory:
-        validate(Path(directory),locator,mode in ("--verified-live","--live","--background","--contacts","--email"),display)
     if mode=="--verified-live":
-        print("m4_cleanup=complete",flush=True)
+        bonds=bonded_paths(cached_objects())
+        require(bonds)
+    stage="session"
+    try:
+        with tempfile.TemporaryDirectory(prefix="tuxt-check-",dir="/dev/shm") as directory:
+            validate(Path(directory),locator,mode in ("--verified-live","--live","--background","--contacts","--email"),display)
+    finally:
+        if mode=="--verified-live":
+            require(bonded_paths(cached_objects())==bonds)
+            print("m4_bonds=unchanged",flush=True)
+            print("m4_cleanup=complete",flush=True)
 except Exception:
     print(f"m4_receive={stage}_incomplete")
     sys.exit(1)

@@ -11,9 +11,20 @@ pub trait Phone: Send + Sync {
     async fn discover(&self, _scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         Err(Error::Unavailable)
     }
+    async fn scan_live(
+        &self,
+        _updates: tokio::sync::mpsc::Sender<tuxt_bluetooth::Discovery>,
+    ) -> Result<(), Error> {
+        Err(Error::Unavailable)
+    }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error>;
-    async fn interactive(&self, route: &Route, prompt: tuxt_bluetooth::Prompt)
-    -> Result<(), Error>;
+    async fn interactive(
+        &self,
+        route: &Route,
+        prompt: tuxt_bluetooth::Prompt,
+        new_only: bool,
+    ) -> Result<tuxt_bluetooth::PairOutcome, Error>;
+    async fn permission_setup(&self, route: &Route) -> Result<(), Error>;
     async fn recover(&self, route: &Route) -> Result<(), Error>;
     async fn disconnect(&self) -> Result<(), Error>;
     async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error>;
@@ -24,6 +35,15 @@ pub trait Phone: Send + Sync {
 impl Phone for Provider {
     async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         tuxt_bluetooth::candidates(scan)
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+
+    async fn scan_live(
+        &self,
+        updates: tokio::sync::mpsc::Sender<tuxt_bluetooth::Discovery>,
+    ) -> Result<(), Error> {
+        tuxt_bluetooth::scan_live(updates)
             .await
             .map_err(|_| Error::Unavailable)
     }
@@ -41,8 +61,14 @@ impl Phone for Provider {
         &self,
         route: &Route,
         prompt: tuxt_bluetooth::Prompt,
-    ) -> Result<(), Error> {
-        self.interactive(route.locator.clone(), route.scope, prompt)
+        new_only: bool,
+    ) -> Result<tuxt_bluetooth::PairOutcome, Error> {
+        self.interactive(route.locator.clone(), route.scope, prompt, new_only)
+            .await
+            .map_err(|_| Error::Offline)
+    }
+    async fn permission_setup(&self, route: &Route) -> Result<(), Error> {
+        self.permission_setup(route.locator.clone(), route.scope)
             .await
             .map_err(|_| Error::Offline)
     }

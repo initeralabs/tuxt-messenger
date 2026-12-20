@@ -71,4 +71,5 @@ jobs:
         run: |
           for script in tools/m4-*.bash; do bash -n "$script"; done
           python3 -I -B tests/m4_operator.py
+          python3 -I -B tests/m4_sdp.py
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings

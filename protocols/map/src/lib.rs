@@ -127,9 +127,26 @@ pub struct Client<S> {
     mailbox: Mailbox,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
-    pub async fn connect(stream: S, limits: Limits, mailbox: Mailbox) -> Result<Self, Error> {
-        let mut session = Session::connect(stream, Some(&MAS), limits).await?;
+/// A MAS connection before folder selection. A permission-only caller
+/// can disconnect here without granting itself mailbox operations.
+pub struct MasSession<S>(Session<S>);
+
+impl<S: AsyncRead + AsyncWrite + Unpin> MasSession<S> {
+    pub async fn connect(stream: S, limits: Limits) -> Result<Self, Error> {
+        Ok(Self(Session::connect(stream, Some(&MAS), limits).await?))
+    }
+
+    pub async fn disconnect(self) -> Result<(), Error> {
+        Ok(self.0.disconnect().await?)
+    }
+
+    /// The notification endpoint must already be listening.
+    pub async fn register_notifications(&mut self) -> Result<(), Error> {
+        notifications(&mut self.0, true).await
+    }
+
+    pub async fn open(self, mailbox: Mailbox) -> Result<Client<S>, Error> {
+        let mut session = self.0;
         for (depth, segment) in ["telecom", "msg", mailbox.segment()]
             .into_iter()
             .enumerate()
@@ -139,7 +156,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 .await
                 .map_err(|e| Error::Navigation(depth, e))?;
         }
-        Ok(Self { session, mailbox })
+        Ok(Client { session, mailbox })
+    }
+}
+
+async fn notifications<S: AsyncRead + AsyncWrite + Unpin>(
+    session: &mut Session<S>,
+    enabled: bool,
+) -> Result<(), Error> {
+    let mut fields = Vec::new();
+    field(&mut fields, 0x42, b"x-bt/MAP-NotificationRegistration\0")?;
+    field(&mut fields, 0x4c, &[14, 1, u8::from(enabled)])?;
+    field(&mut fields, 0x49, b"0")?;
+    session.put(&fields).await?;
+    Ok(())
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    pub async fn connect(stream: S, limits: Limits, mailbox: Mailbox) -> Result<Self, Error> {
+        MasSession::connect(stream, limits)
+            .await?
+            .open(mailbox)
+            .await
     }
 
     /// Retain the notification subscription while changing sibling folders.
@@ -161,12 +199,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
 
     /// Register only after the notification endpoint is available.
     pub async fn notifications(&mut self, enabled: bool) -> Result<(), Error> {
-        let mut fields = Vec::new();
-        field(&mut fields, 0x42, b"x-bt/MAP-NotificationRegistration\0")?;
-        field(&mut fields, 0x4c, &[14, 1, u8::from(enabled)])?;
-        field(&mut fields, 0x49, b"0")?;
-        self.session.put(&fields).await?;
-        Ok(())
+        notifications(&mut self.session, enabled).await
     }
 
     /// Request the current visible listing size only, as in the M0 pagination

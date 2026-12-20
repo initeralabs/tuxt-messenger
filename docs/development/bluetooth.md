@@ -23,18 +23,42 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   Pair, before MAP setup. Existing bonds skip agent registration. A bond
   appearing during discovery requires separate review.
 - Classic shows conditional iPhone guidance after local comparison approval.
-  The SDK still awaits remote confirmation and MAP on the same socket.
+  The SDK awaits remote confirmation and returns with messaging paused.
   A paired access refusal offers outbox review. Explicit resume uses
   Connect without a locator, so it cannot initiate Pair. Contact sharing
   is independent. Local blocks and submission refusals keep separate guidance.
 - Advertise authenticated MNS with the public browse group before pairing.
-  After an explicit opening on a paired phone, retain the pending profile
-  on MAP handshake or folder refusal until disconnect or the next opening
+  For a new interactive bond, wait for the selected adapter to list MNS
+  before pairing discovery, recheck before the final pairing policy checks
+  and again before returning the paused result. Each wait allows five
+  seconds, including property reads. A read error stops the attempt.
+  A bond may already exist if the last check fails. Preserve it.
+- For a new interactive bond, open one
+  [temporary SDP channel](../../crates/providers/bluetooth/src/permission.rs)
+  on Classic PSM 1. Bind to the pairing adapter, require at least medium
+  security, verify the peer and check that it remains paired, connected
+  and unblocked before and after opening. Allow five seconds total for
+  those checks and the open. Send no data until explicit Resume. Avoid generic
+  [BlueZ Connect](https://bluez.readthedocs.io/en/latest/device-api/),
+  which can activate other profiles. Disconnect, loss or the 120-second
+  deadline ends the hold. Never recover a paused route automatically.
+- [Permission setup](../research/ios-map-permissions.md) allows one bounded
+  MAS channel lookup on that hold and one authenticated RFCOMM connection.
+  For an explicitly selected existing bond without a hold it may open one
+  SDP channel itself. The 20-second setup budget includes publication,
+  discovery and the CONNECT/DISCONNECT exchange. No listener or scan starts.
+  Success leaves the remaining hold available for reviewing the switch.
+  A failure drops the hold and advertisement. Regular Resume consumes a
+  current hold while keeping MNS published through the transition. Check
+  scope, suspend state, adapter, peer, bond and local publication first.
+- After an ordinary explicit opening on a paired phone, retain the pending profile
+  on MAP handshake refusal until disconnect or the next opening
   so the phone can discover the service for Show Notifications. This exception
   excludes recovery, local blocking and openings interrupted by suspend.
   The advertisement alone cannot accept notifications. Start the callback
-  listener before requesting notification registration over MAP. A refused
-  registration drops that listener. Explicit reconnect repeats
+  listener and request notification registration immediately after MAP
+  CONNECT, before selecting the inbox. Refusal during registration or
+  subsequent folder navigation drops the listener. Explicit reconnect repeats
   channel discovery and notification registration with a fresh generation.
 - Reject blocked bonds. Verify the RFCOMM peer and socket security on
   MAP, PBAP and MNS connections. Check the callback's BlueZ device. MNS
@@ -50,6 +74,22 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   ANCS stays disabled. PBAP only runs on explicit refresh. A failed refresh
   leaves the daemon's prior snapshot intact. Expanded name and number pairs
   have an 8 MiB aggregate limit and at most 65,536 rows.
+
+## MNS record
+
+The [production XML](../../crates/providers/bluetooth/src/mns.xml)
+describes the RFCOMM callback listener. The former MAP 1.2 descriptor
+omitted the mandatory direct GOEP L2CAP PSM in
+[MAP 1.2 §7.1.2](https://device.report/m/a7a25cb48815ef64039d6a79a1226e1ff47983fc36ab91b11c6f02503dd03a7d.pdf#page=81).
+The SDP permission socket on PSM 1 cannot serve OBEX callbacks.
+We use the older MAP 1.1 descriptor without the 1.2 feature attribute
+or a fictitious PSM. A newer peer may assume legacy feature defaults
+when the mask is absent. The application still enforces its own operation
+limits. The language base identifies the display name per the
+[Core SDP language rules](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-62/out/en/host/service-discovery-protocol--sdp--specification.html).
+BlueZ uses [the supplied record](https://github.com/bluez/bluez/blob/master/src/profile.c)
+when present. See [peer SDP evidence](m4.md#peer-sdp-discovery-evidence)
+for independent checks of what Linux actually returns.
 
 ## Service discovery
 

@@ -29,6 +29,38 @@ pub(crate) async fn client() -> Result<Client> {
     Client::connect(tuxt_client::default_socket()?).await
 }
 
+/// A scan owns a dedicated socket. Dropping the GTK receiver cancels
+/// even an outstanding request, without waiting for the next snapshot.
+pub fn scan(revision: i64) -> tokio::sync::mpsc::Receiver<Result<Value>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    run(
+        async move {
+            let read = async {
+                let mut sdk = client().await?;
+                loop {
+                    let value = sdk.call(Method::ScanNext { revision }).await?;
+                    if value["revision"] != revision {
+                        return Err(Error::Expired);
+                    }
+                    match value["finished"].as_bool() {
+                        Some(true) => return Ok(()),
+                        Some(false) => tx.send(Ok(value)).await.map_err(|_| Error::Offline)?,
+                        None => return Err(Error::Invalid),
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = tx.closed() => (),
+                result = read => if let Err(e) = result { let _ = tx.send(Err(e)).await; }
+            }
+            Ok(())
+        },
+        |_| {},
+    );
+    rx
+}
+
 pub async fn call(revision: Option<i64>, method: Method) -> Result<Value> {
     let mut sdk = client().await?;
     if let Some(expected) = revision {
@@ -168,8 +200,14 @@ async fn pages(
     }
 }
 
-pub async fn outbox(revision: i64, limit: usize) -> Result<(Vec<Value>, bool)> {
-    pages(&mut client().await?, revision, None, limit, true).await
+pub async fn outbox(revision: i64, limit: usize) -> Result<(Vec<Value>, bool, bool)> {
+    let mut sdk = client().await?;
+    let (rows, more) = pages(&mut sdk, revision, None, limit, true).await?;
+    let status = sdk.call(Method::Status).await?;
+    if status["revision"] != revision {
+        return Err(Error::Expired);
+    }
+    Ok((rows, more, status["paused"] == true))
 }
 
 pub async fn history(revision: i64, address: String, limit: usize) -> Result<(Vec<Value>, bool)> {
@@ -285,8 +323,12 @@ pub(crate) mod fixture {
     pub static SAVES: AtomicUsize = AtomicUsize::new(0);
     pub static SEARCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     pub static SEARCH_STARTED: AtomicBool = AtomicBool::new(false);
+    pub static SCAN_WAITING: AtomicUsize = AtomicUsize::new(0);
+    pub static SCAN_GATE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    pub static SETUP_HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
+    pub static SETUP_RELEASES: AtomicUsize = AtomicUsize::new(0);
+    pub static RESUMES: AtomicUsize = AtomicUsize::new(0);
     pub static FINISH_PAIR: tokio::sync::Notify = tokio::sync::Notify::const_new();
-    pub static CONNECTS: AtomicUsize = AtomicUsize::new(0);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
@@ -301,6 +343,7 @@ pub(crate) mod fixture {
     }
 
     pub async fn serve(mut peer: tokio::net::UnixStream) {
+        let mut step = 0;
         while let Ok(request) = tuxt_client::read_request(&mut peer).await {
             let rev = REVISION.load(SeqCst);
             let result = match request.method {
@@ -311,12 +354,35 @@ pub(crate) mod fixture {
                 }),
                 Method::Status => json!({"locked":false,"revision":rev,"sequence":0,"paused":true}),
                 Method::Devices if rev == 2 => json!({"revision":rev,"devices":[]}),
-                Method::Discover { scan: true } if rev == 2 => {
-                    json!({"revision":rev,"incomplete":true,"devices":[
-                        {"name":"Test","locator":"Fixture","paired":false,"signal":true,"phone_class":true,"device_id":null},
-                        {"name":"Test","locator":"Other","paired":false,"signal":false,"device_id":null},
-                        {"name":"","locator":"Saved","paired":true,"device_id":null}
-                    ]})
+                Method::ScanNext { revision: 3 } if rev == 3 => {
+                    step += 1;
+                    if step <= 2 {
+                        json!({"revision":rev,"finished":false,"devices":[
+                            {"name":"Test","locator":"Fixture","paired":step == 2,"device_id":ID}
+                        ]})
+                    } else {
+                        json!({"revision":rev,"finished":true})
+                    }
+                }
+                Method::ScanNext { revision: 2 } if rev == 2 => {
+                    step += 1;
+                    if step == 1 {
+                        json!({"revision":rev,"finished":false,"devices":[{"name":"Early","locator":"Fixture","paired":true}]})
+                    } else if step == 2 {
+                        let round = SCAN_WAITING.fetch_add(1, SeqCst);
+                        SCAN_GATE.notified().await;
+                        if round == 0 {
+                            json!({"revision":rev,"finished":false,"devices":[{"name":"Late","locator":"Old","paired":false}]})
+                        } else {
+                            json!({"revision":rev,"finished":false,"incomplete":true,"devices":[
+                                {"name":"Test","locator":"Fixture","paired":false,"signal":true,"phone_class":true,"device_id":null},
+                                {"name":"Test","locator":"Other","paired":false,"signal":false,"device_id":null},
+                                {"name":"","locator":"Saved","paired":true,"device_id":null}
+                            ]})
+                        }
+                    } else {
+                        json!({"revision":rev,"finished":true})
+                    }
                 }
                 Method::SaveDevice { locator } if locator == "Fixture" && rev == 2 => {
                     json!({"revision":rev,"device_id":ID})
@@ -328,15 +394,30 @@ pub(crate) mod fixture {
                     REVISION.store(3, SeqCst);
                     json!({"revision":3,"device_id":ID})
                 }
+                Method::ReleaseSetup { revision: 3, .. } if rev == 3 => {
+                    SETUP_RELEASES.fetch_add(1, SeqCst);
+                    json!({"connected":false})
+                }
+                Method::ResumePermissionSetup { revision: 3, .. } if rev == 3 => {
+                    match SETUP_HANDSHAKES.fetch_add(1, SeqCst) {
+                        0 => json!({"revision":3, "handshake":true, "paused":true}),
+                        1 => return,
+                        _ => {
+                            assert!(tuxt_client::read_request(&mut peer).await.is_err());
+                            return;
+                        }
+                    }
+                }
+                Method::Connect if rev == 3 => {
+                    RESUMES.fetch_add(1, SeqCst);
+                    ACCESS_DENIED.store(false, SeqCst);
+                    json!({"revision":rev,"connected":true})
+                }
                 Method::Outbox { revision: 3, .. } => {
                     json!({"revision":3,"sequence":0,"truncated":false,"rows":[]})
                 }
-                Method::Connect if rev == 3 => {
-                    CONNECTS.fetch_add(1, SeqCst);
-                    ACCESS_DENIED.store(false, SeqCst);
-                    json!({"connected":true})
-                }
-                Method::PairInteractive {
+                Method::PairNew {
+                    setup_id: _,
                     locator,
                     revision: 3,
                 } if rev == 3 && locator == "Fixture" => {
@@ -367,11 +448,11 @@ pub(crate) mod fixture {
                             {
                                 APPROVALS.fetch_add(1, SeqCst);
                                 FINISH_PAIR.notified().await;
-                                ACCESS_DENIED.store(true, SeqCst);
+
                                 let _ = tuxt_client::write_response(
                                     &mut peer,
                                     reply.id,
-                                    Err(Error::Offline),
+                                    Ok(json!({"revision":3,"paired_paused":true})),
                                 )
                                 .await;
                             }
