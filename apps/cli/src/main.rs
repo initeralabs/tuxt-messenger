@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 const HELP: &str = "Usage: tuxt COMMAND [--json]
   setup | unlock | status | connect (resume) | disconnect (pause)
+  connect | pause [--revision N]   optionally require the selected revision
   devices                list saved device IDs and selection revision
   pair | save-device     read a device locator from stdin
   select-device --revision N   read a saved device ID from stdin
@@ -256,6 +257,27 @@ fn output(value: Value) -> Result<(), Error> {
         .map_err(|_| Error::Io)
 }
 
+fn selection<'a>(args: &'a [&'a str]) -> Result<(&'a [&'a str], Option<i64>), Error> {
+    match args {
+        [
+            "connect" | "resume" | "disconnect" | "pause",
+            "--revision",
+            n,
+        ] => Ok((&args[..1], Some(counter(n)?))),
+        _ => Ok((args, None)),
+    }
+}
+
+fn check_selection(registry: &Value, revision: i64) -> Result<(), Error> {
+    let devices = registry["devices"].as_array().ok_or(Error::Invalid)?;
+    if registry["revision"].as_i64() != Some(revision)
+        || devices.iter().filter(|d| d["selected"] == true).count() != 1
+    {
+        return Err(Error::Expired);
+    }
+    Ok(())
+}
+
 async fn run(sending: &mut bool) -> Result<(), Error> {
     let argv = env::args_os().skip(1).collect::<Vec<_>>();
     let args = argv
@@ -268,8 +290,14 @@ async fn run(sending: &mut bool) -> Result<(), Error> {
         ["request-id"] => return output(json!({"client_request_id":Uuid::now_v7().to_string()})),
         _ => (),
     }
+    let (args, revision) = selection(args)?;
     let request = method(args, io::stdin().lock())?;
     let mut client = Client::connect(default_socket()?).await?;
+    if let Some(revision) = revision {
+        // Devices and the action share a socket. The daemon rejects a
+        // selection change between the two calls on this pinned session.
+        check_selection(&client.call(Method::Devices).await?, revision)?;
+    }
     let cursor = match request {
         Method::Watch { after } => Some((after, None)),
         Method::WatchScoped { after, revision } => Some((after, Some(revision))),
@@ -327,6 +355,23 @@ async fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_connection_commands_require_the_expected_selection() {
+        for verb in ["connect", "resume", "disconnect", "pause"] {
+            let args = [verb, "--revision", "7"];
+            assert_eq!(selection(&args).unwrap(), (&args[..1], Some(7)));
+            assert!(selection(&[verb, "--revision", "-1"]).is_err());
+            assert_eq!(selection(&args[..1]).unwrap(), (&args[..1], None));
+        }
+        let mut registry = json!({"revision":7,"devices":[{"selected":true},{"selected":false}]});
+        check_selection(&registry, 7).unwrap();
+        assert!(matches!(check_selection(&registry, 6), Err(Error::Expired)));
+        registry["devices"][0]["selected"] = json!(false);
+        assert!(check_selection(&registry, 7).is_err());
+        registry["devices"] = json!([{"selected":true},{"selected":true}]);
+        assert!(check_selection(&registry, 7).is_err());
+    }
 
     #[test]
     fn direct_input_preserves_request_id_and_body() {

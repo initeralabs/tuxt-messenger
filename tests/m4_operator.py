@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check M4 operator safeguards using synthetic files only."""
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +14,72 @@ repo = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("login", repo / "tools/m4_login.py")
 login = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(login)
+
+
+class InstalledReceive(unittest.TestCase):
+    def setUp(self):
+        # Load only the definitions, never the live or rehearsal entry point.
+        script = (repo / "tools/m4-installed-receive.bash").read_text()
+        source = script.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        namespace = {"__name__": "fixture"}
+        with patch.object(sys, "argv", ["fixture", "--rehearse"]), patch.object(sys, "path", sys.path[:]):
+            exec(source, namespace)
+        self.receive = namespace["receive"]
+        self.calls = []
+        self.output = io.StringIO()
+        self.status = dict(revision=7, locked=False, configured=True, paused=True,
+                           pbap=False, ancs=False, map=False, mns=False, permission_required=False)
+        self.responses = {"connect": {"connected": True}, "pause": {"connected": False},
+                          "status": self.status, "outbox": dict(revision=7, truncated=False, rows=[])}
+
+    def call(self, command, *args):
+        self.calls.append(command)
+        self.assertEqual(args, () if command == "status" else ("--revision", "7"))
+        response = self.responses[command]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def exercise(self, monitor=lambda _: None):
+        with redirect_stdout(self.output):
+            self.receive(self.call, monitor, 7)
+
+    def test_status_timeout_after_connect(self):
+        self.responses["status"] = subprocess.TimeoutExpired("status", 18)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.exercise()
+        self.assertEqual(self.calls, ["connect", "pause", "status"])
+        self.assertEqual(self.output.getvalue(), "closeout=unconfirmed\n")
+
+    def test_connect_timeout_still_pauses_once(self):
+        self.responses["connect"] = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.exercise(lambda _: self.fail("monitor started"))
+        self.assertEqual(self.calls, ["connect", "pause", "status", "outbox"])
+
+    def test_monitor_failure_preserves_denial(self):
+        self.status.update(permission_required=True, denial_stage="listing")
+        def interrupted(_):
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.exercise(interrupted)
+        self.assertEqual(self.calls, ["connect", "pause", "status", "outbox"])
+        self.assertEqual(self.output.getvalue(), "denial=listing\ncloseout=paused_empty\n")
+
+    def test_rejected_pause_has_no_unscoped_fallback(self):
+        self.responses["pause"] = subprocess.CalledProcessError(1, "pause")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.exercise()
+        self.assertEqual(self.calls, ["connect", "pause"])
+        self.assertEqual(self.output.getvalue(), "closeout=unconfirmed\n")
+
+    def test_invalid_closeout_never_reports_success(self):
+        for change in (dict(revision=8), dict(paused=False), dict(map=None), dict(permission_required=None)):
+            with self.subTest(change=change):
+                self.responses["status"] = dict(self.status, **change)
+                with self.assertRaises(RuntimeError):
+                    self.exercise()
+                self.assertNotIn("paused_empty", self.output.getvalue())
 
 
 class OperatorChecks(unittest.TestCase):

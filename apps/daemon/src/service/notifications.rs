@@ -82,7 +82,12 @@ async fn notify(
         body = PRIVATE.into();
     }
     // No stable identity or inline reply capability leaves the daemon.
-    let hints = HashMap::from([("transient", Hint::Bool(true))]);
+    // Allow desktop history only for explicitly generic alerts. Keep
+    // preview modes transient even when lock checks redact the body.
+    let mut hints = HashMap::new();
+    if mode != "private" {
+        hints.insert("transient", Hint::Bool(true));
+    }
     let reply = proxy
         .call_method(
             "Notify",

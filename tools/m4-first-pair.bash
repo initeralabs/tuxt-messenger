@@ -149,6 +149,9 @@ def session(root,display,monitor):
                     require(sequence[len(steps):len(steps)+1] == [event])
                     steps.append(event)
                     report(f"{event.decode()}_seconds={int(time.monotonic()-start)}")
+            def profiles_ready(status):
+                return (all(status.get(key) is True for key in ("paired","map","mns"))
+                        and all(status.get(key) is False for key in ("gap","paused","permission_required")))
             def observe(status):
                 require(status["revision"]==1 and not status["pbap"] and not status["ancs"])
                 for key,ok in (("selection",True),("paired",status["paired"]),
@@ -161,7 +164,13 @@ def session(root,display,monitor):
                     report("permission=required")
                     report("denial_stage="+denial)
                     return False
-                return "map" not in seen or status["map"]
+                # An explicit opening clears cached provider state until
+                # BlueZ checks the bond again. Require pairing throughout
+                # review and again once either messaging profile is ready.
+                opening = (b"resume" in steps or b"setup_resume" in steps and b"setup_done" not in steps)
+                if "paired" in seen and not status["paired"] and (not opening or status["map"] or status["mns"]):
+                    return False
+                return all(key not in seen or status[key] for key in ("map","mns"))
             if live:
                 stage="publication_baseline"
                 require(not publication(cached_objects()))
@@ -206,10 +215,10 @@ def session(root,display,monitor):
                                         seen.add("publication")
                                         report("local_mns=present")
                                 verify_empty()
-                                ready=status["map"] and status["mns"] and not status["gap"] and not status["paused"]
+                                ready=profiles_ready(status)
                                 if ready and "ready" not in seen:
                                     seen.add("ready")
-                                    report("profiles=ready")
+                                    report(f"profiles_ready_seconds={int(time.monotonic()-start)}")
                             else:
                                 require(not seen)
                         milestones()
@@ -218,6 +227,7 @@ def session(root,display,monitor):
                         report("permission_sequence="+("observed" if ordered else "unverified"))
                         report("pair_diagnostics="+diagnostic(trace))
                         ready=ready and steps==sequence and diagnostic(trace)=="observed"
+                        ready=ready and app.poll()==0
                         report(f"window_end_seconds={int(time.monotonic()-start)}")
                 else:
                     radio={"Powered":{"data":True},"UUIDs":{"data":[]}}
@@ -275,14 +285,21 @@ def session(root,display,monitor):
                     require(steps==sequence)
                     report("permission_gate=pass")
                     verify_empty()
-                    synthetic=dict(sample,map=True,mns=True,gap=False,paused=False)
+                    synthetic=dict(sample,paired=True,map=True,mns=True,gap=False,paused=False)
+                    require(profiles_ready(synthetic))
+                    for key in ("paired","map","mns","gap","paused","permission_required"):
+                        require(not profiles_ready(dict(synthetic,**{key:not synthetic[key]})))
                     require(observe(synthetic) and {"map","mns","scan_complete"} <= seen)
+                    require(not observe(dict(synthetic,mns=False)))
+                    require(not observe(dict(synthetic,paired=False)))
                     require(not observe(sample))
                     require(not observe(dict(sample,permission_required=True,denial_stage="handshake")))
                     ready=True
             finally:
                 stage="closeout"
                 status=cli("status")
+                if live:
+                    ready=ready and profiles_ready(status)
                 if not status["locked"] and status["configured"]:
                     require(cli("pause")["connected"] is False)
                     registry=cli("devices")

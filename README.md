@@ -12,7 +12,7 @@ The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-
 
 ## Planned product experience
 
-- Arch Linux and Omarchy first. Pair inside Tuxt or select an existing pairing.
+- Arch Linux and Omarchy first. Pair inside Tuxt or select an existing pairing. On iPhone, open Settings → Bluetooth, tap the information button beside this computer and enable **Show Notifications**. Contact sharing is optional.
 - Send one person a text, search cached conversations offline and explicitly queue a message for reconnection.
 - History can have gaps. The phone may omit outgoing messages and hide the service used.
 - Detected groups open read-only. Reliable group participation is a future goal. Tuxt will never approximate a group reply by sending separate private texts.

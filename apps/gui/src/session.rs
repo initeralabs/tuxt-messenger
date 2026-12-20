@@ -309,6 +309,7 @@ pub(crate) mod fixture {
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+    pub static ACTIVATE: AtomicBool = AtomicBool::new(false);
     pub static SYNC_INBOX: AtomicBool = AtomicBool::new(false);
     pub static INBOX_READS: AtomicUsize = AtomicUsize::new(0);
     pub static RELEASE_INBOX: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -327,6 +328,7 @@ pub(crate) mod fixture {
     pub static SETUP_HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
     pub static SETUP_RELEASES: AtomicUsize = AtomicUsize::new(0);
     pub static RESUMES: AtomicUsize = AtomicUsize::new(0);
+    pub static FINISH_PAIR: tokio::sync::Notify = tokio::sync::Notify::const_new();
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
@@ -408,6 +410,7 @@ pub(crate) mod fixture {
                 }
                 Method::Connect if rev == 3 => {
                     RESUMES.fetch_add(1, SeqCst);
+                    ACCESS_DENIED.store(false, SeqCst);
                     json!({"revision":rev,"connected":true})
                 }
                 Method::Outbox { revision: 3, .. } => {
@@ -423,6 +426,12 @@ pub(crate) mod fixture {
                         return;
                     }
                     if attempt == 4 {
+                        let _ =
+                            tuxt_client::write_response(&mut peer, request.id, Err(Error::Expired))
+                                .await;
+                        return;
+                    }
+                    if attempt == 5 {
                         json!({"revision":3,"connected":true})
                     } else {
                         let challenge = uuid::Uuid::now_v7().to_string();
@@ -438,6 +447,8 @@ pub(crate) mod fixture {
                             if matches!(reply.method,Method::ConfirmPair{revision:3,approve:true,challenge:ref token} if *token==challenge)
                             {
                                 APPROVALS.fetch_add(1, SeqCst);
+                                FINISH_PAIR.notified().await;
+
                                 let _ = tuxt_client::write_response(
                                     &mut peer,
                                     reply.id,
@@ -475,6 +486,9 @@ pub(crate) mod fixture {
                     }]})
                 }
                 Method::Search { .. } => json!({"truncated":false,"rows":[]}),
+                Method::Desktop { .. } if ACTIVATE.swap(false, SeqCst) => {
+                    json!({"revision":rev,"mode":"private","activation":ADDRESS})
+                }
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
                 Method::History {
                     address,

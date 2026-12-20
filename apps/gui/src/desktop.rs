@@ -44,6 +44,7 @@ fn worker(requests: std::sync::mpsc::Receiver<Option<Request>>) {
 }
 
 pub fn start(
+    wake: Rc<tokio::sync::Notify>,
     get_focus: impl Fn() -> Option<(i64, Option<String>)> + 'static,
     activate: impl Fn(i64, String) + 'static,
 ) -> gtk::DropDown {
@@ -67,9 +68,17 @@ pub fn start(
         );
     });
     let weak = menu.downgrade();
+    // In the GTK fixture the first activation must arrive before the
+    // three-second test deadline without relying on periodic renewal.
+    let renewal = Duration::from_secs(if cfg!(test) { 5 } else { 1 });
     glib::spawn_future_local(async move {
         loop {
-            glib::timeout_future(Duration::from_secs(1)).await;
+            // Coalesce activation and selection changes, including ones
+            // arriving during an outstanding request. Keep a single worker.
+            tokio::select! {
+                _ = wake.notified() => {},
+                _ = glib::timeout_future(renewal) => {},
+            }
             let Some(menu) = weak.upgrade() else { break };
             let Some((revision, focus)) = get_focus() else {
                 if tx.send(None).is_err() {

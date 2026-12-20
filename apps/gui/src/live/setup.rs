@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+pub(super) const IPHONE_ACCESS: &str = "On iPhone, open Settings → Bluetooth. Tap the information button beside this computer and turn on Show Notifications. Contact sharing is optional and separate. If the switch is missing, wait for discovery and reopen Bluetooth settings.";
+
+fn can_review(status: &Value) -> bool {
+    status["permission_required"] == true
+        && status["paired"] == true
+        && !matches!(
+            status["denial_stage"].as_str(),
+            Some("blocked" | "submission")
+        )
+}
+
 // Never display remote error text or infer a specific phone setting from
 // a refusal. Older daemons may only provide the permission flag.
 fn access_guidance(status: &Value) -> String {
@@ -26,7 +37,7 @@ fn access_guidance(status: &Value) -> String {
         ""
     };
     format!(
-        "{bond}{stage} On iPhone, check Settings → Bluetooth → ⓘ beside this computer → Show Notifications. Keep the bond. Review the outbox before resuming."
+        "{bond}{stage} {IPHONE_ACCESS} Return to Tuxt and review the outbox before resuming. Do not pair again."
     )
 }
 
@@ -89,6 +100,11 @@ impl Live {
             }
             return;
         }
+        self.review_access.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| ui.outbox()
+        ));
         let new = Button::from_icon_name("document-edit-symbolic");
         name(&new, "New conversation");
         new.set_tooltip_text(Some("New conversation"));
@@ -129,6 +145,7 @@ impl Live {
         }
         panel.append(&label("Notification previews", "heading"));
         let menu = crate::desktop::start(
+            self.desktop_wake.clone(),
             glib::clone!(
                 #[weak(rename_to=ui)]
                 self,
@@ -347,6 +364,8 @@ impl Live {
         } else {
             String::new()
         };
+        self.review_access
+            .set_visible(!receive_only() && view.selected().is_some() && can_review(s));
         if self.access.text().as_str() != guidance {
             self.access.set_text(&guidance);
             self.access.set_visible(!guidance.is_empty());
@@ -1023,7 +1042,13 @@ fn permission_guidance_is_sanitized_and_requires_current_denial() {
                 && !message.contains("untrusted")
                 && !message.contains("Paired.")
         );
+        status["paired"] = json!(true);
+        assert_eq!(
+            can_review(&status),
+            !matches!(stage, "blocked" | "submission")
+        );
         status["permission_required"] = json!(false);
+        assert!(!can_review(&status));
         assert!(access_guidance(&status).is_empty());
     }
 }

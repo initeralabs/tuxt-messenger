@@ -1,6 +1,10 @@
 name: Rust
 
-on: [push, pull_request]
+on:
+  push:
+  # Subsequent same-repository PR updates already trigger push.
+  pull_request:
+    types: [opened]
 
 permissions:
   contents: read

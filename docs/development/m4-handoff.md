@@ -9,6 +9,48 @@ for every live session, real send, reply, retry or queue entry. Never retry
 an uncertain submission. Review the original receipt read-only. Keep all
 private input and output off chat and command lines.
 
+## Resume from the local candidate
+
+M4 remains open. See [candidate evidence](m4.md#classic-candidate-verification)
+for the exact revision and reproduction. The implementation is `a45ce6f`,
+the tested build is `e170e9aa46ab77dcdc94b242ec76e544eddb3a17` and
+`e846c31` adds the separate GUI-only account check. The local archives
+are under `target/e170e9a/`. Rebuild if absent. Do not publish or push
+without authorization. Hosted Rust and license checks need the exact
+candidate on the remote. Revalidate if shipping another revision.
+
+1. **Required first launch.** The [isolated attempt](../research/hardware.md#m4-isolated-launch-with-an-existing-bond)
+   showed profile readiness on an existing bond. The authorization was used.
+   Require a different, genuinely unpaired fixture and fresh permission.
+   Preserve all existing bonds. Follow [independent acceptance](m4.md#remaining-independent-acceptance)
+   on a genuinely unpaired phone. Record launch to composer separately
+   from profiles and any separately authorized first text. Check comparison,
+   private speech, keyboard traversal, refusal, timeout, cancellation,
+   agent cleanup and default agent continuity independently. Stop on loss
+   or denial. Reuse only a verified bond with new authorization.
+2. **Installed integration passed.** The [first check](../research/hardware.md#m4-ordinary-installed-reception)
+   verified migration and receipt. After the [generic history fix](../research/hardware.md#m4-generic-notification-retention),
+   the [live installed retest](../research/hardware.md#m4-live-installed-notification-activation)
+   passed delivery to the intended conversation, private history and
+   offline reopening on `0e84050`. Keep the installed service paused,
+   preserve the backup and keyring, and do not repeat the message.
+   See the [installed procedure](desktop.md#installed-operator-procedure).
+   The subsequent [desktop wakeup change](desktop.md#opening-a-conversation-promptly)
+   is installed. The [live timing check](../research/hardware.md#m4-live-notification-launch-speed)
+   on `0c550dd` opened the correct thread with no noticeable delay.
+   Only the synthetic fixture measured milliseconds.
+3. **Recommended follow-ups.** After authorization, check wake with selection
+   and draft intact, automatic sync without duplicates, then manual pause
+   across wake with zero dispatch. Check launcher, automatic keyring access
+   and offline history at the visible Omarchy password greeter. For passwordless
+   startup verify hidden history and explicit unlock guidance until unlocked.
+   These remain separate from the earlier headless password login results.
+4. **Deferred.** Two real phones remain unverified. Current coverage uses
+   one physical phone and a synthetic alternative. Quick switching and
+   nicknames stay outside M4. Keep M5 closed until acceptance is recorded.
+
+## Earlier evidence
+
 - Existing-bond background arrival, offline search and an immediate GUI
   iMessage passed. The recipient reported one copy. The disposable
   submission session finished paused with an empty outbox. Do not repeat.
@@ -44,7 +86,7 @@ private input and output off chat and command lines.
   initially required Refresh. The updated GUI automatically recovered
   in a headless systemd check and the [installed retest](../research/hardware.md#installed-automatic-recovery-retest).
   The operator saved a second edit without Refresh and removed all three
-  packages. The ordinary login service with a live phone remains untested.
+  packages. The later ordinary service run is recorded above.
 - [Message sharing](../research/hardware.md#m4-message-sharing) was restored.
   A fresh attempt with sharing off reported a handshake denial and a
   fresh scan after restoration passed. A timed follow-up during an active
@@ -66,8 +108,7 @@ private input and output off chat and command lines.
   passed with synthetic data. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
   passed on a private activation bus with synthetic threads. [Installed notification history
   and lock privacy](../research/hardware.md#m4-installed-notification-privacy)
-  passed on Omarchy with synthetic alerts. Live phone routing into the
-  installed GUI remains open.
+  passed on Omarchy with synthetic alerts. The subsequent live activation result is above.
 - [Clean-account Arch validation](m4.md#isolated-arch-account) passed for
   clean install, M3 upgrade, reinstall and removal with a disposable user
   and synthetic history. The systemd hook skipped live manager reload.
@@ -93,5 +134,4 @@ passed using Omarchy's PAM policy and installed packages. The keyring and
 history opened automatically and GTK displayed the saved synthetic draft.
 The preparation probe now waits for the keyring's bus name before its
 first collection query. The temporary user, home and packages were removed.
-The visible greeter, passwordless sign-in and ordinary service operation
-with a live phone remain separate checks.
+The visible greeter and passwordless sign-in remain separate checks.

@@ -6,6 +6,12 @@
 
 ## M4 evidence scope
 
+The [permission guidance candidate](../development/m4.md#classic-candidate-verification)
+now has [ordinary installed reception evidence](#m4-ordinary-installed-reception). The earlier first pairing reached a bond at
+87 seconds and refusal at 88 seconds. Its separate successful profile check
+used the existing bond. Neither measures a first launch to composer.
+Preserve both working bonds. No unpaired fixture was authorized for this candidate.
+
 The following observations cover development builds on one existing
 bond. The final review added daemon-side approval checks for the exact
 queued item and suppressed conflicting contact names. Those changes were
@@ -200,6 +206,126 @@ device remained paused with an empty outbox. Temporary cleanup passed.
 After removal, no Tuxt package, running process or test unit remained.
 Bluetooth was blocked. The normal login service and personal history
 were outside this test.
+
+## M4 isolated launch with an existing bond
+
+On Omarchy, the isolated first-launch runner used debug binaries built
+from `bcab0e94c8ffdfff39560896b76fc5c065e505f8`. The ordinary service
+was paused with an empty outbox and temporarily stopped. Multiple paired
+MAP devices were cached. The adapter was powered, idle and had no competing
+MNS advertisement. The disposable desktop preflight passed.
+
+The monitor observed selection at 10 seconds, paired status at 15 seconds,
+MAP, MNS and inbox scan completion at 16 seconds and simultaneous profile
+readiness at 17 seconds. The operator reported an existing bond or no fresh
+comparison. Selection preceded the full 20-second inquiry required by
+Scan nearby. Paired status alone does not establish a new pairing.
+
+The operator described a quick, responsive UI. No separate composer time
+was measured. Window exit at 46 seconds is not that measurement. No fresh
+comparison, permission guidance, new-agent cleanup or first-time target
+was verified. The runner confirmed pause, an empty outbox and cleanup.
+No MNS advertisement remained. The ordinary service was restored paused
+with no active message profiles, no outstanding work and login startup
+disabled. No send, queue entry, contact import, retry or bond removal
+was performed.
+
+## M4 ordinary installed reception
+
+On 2026-12-19 PST, an authorized existing-bond check used the ordinary
+Omarchy login, user manager, desktop bus and all three Arch 0.1.0-4
+packages built from `e170e9aa46ab77dcdc94b242ec76e544eddb3a17`.
+The installed executables, unit, launcher and activation file matched the
+verified archives. The manager saw the packaged unit without requiring
+a manual reload. The encrypted pre-migration backup matched before startup.
+An offline review found no outstanding work and Private previews. The
+service opened the older store, migrated it and kept the route paused.
+
+Multiple cached candidates required private verification. BlueZ resolved
+the chosen bond. One explicit connection passed secure MAP, MNS and a
+completed scan. The operator confirmed the selected phone and Private mode,
+then closed Classic. With the service still running, one separately
+authorized inbound direct message advanced the store sequence exactly
+once. The latest page contained one new direct item after 22 seconds.
+
+The operator saw exactly one generic alert and missed the click. The
+alert did not remain in desktop notification history. This candidate
+requested transient delivery in every mode. Live click routing and
+stale activation remain unverified. Do not repeat the incoming message.
+
+The runner paused the route and checked the empty outbox. An independent
+status check confirmed the disconnected profiles, unlocked history,
+no contact refresh and no service restart. Login startup remained disabled.
+The installed CLI found the latest direct item exactly once by private
+sender search with both profiles offline. No send, queue entry, pairing
+or retry was performed.
+
+## M4 generic notification retention
+
+On 2026-12-19 PST, after the missed live click, commit
+`0e84050337feb7b68e610a7f5714bc370596a103` stopped requesting transient
+delivery for Private mode. On Omarchy, `bash tools/m4-routing.bash --history`
+used the updated daemon test binary, synthetic conversation data, isolated
+activation and the real notification server. The operator confirmed one
+generic Tuxt entry remained in system history after popup expiry. No phone
+or real message was used. This does not establish activation from history.
+
+The locked workspace passed 266 tests with three ignored. Formatting,
+strict Clippy, debug builds, isolated alert and routing rehearsals and
+offline Arch packaging with strict attribution passed. The rebuilt CLI
+and GUI executables matched the earlier candidate. The updated daemon
+was not installed during the synthetic check. The ordinary service test above remains evidence for
+the earlier build only.
+
+## M4 live installed notification activation
+
+On 2026-12-19 PST the operator replaced the three Arch 0.1.0-4 packages
+on Omarchy. The installed executables matched the pinned archives from
+`0e84050337feb7b68e610a7f5714bc370596a103`. The user service started
+paused with an empty outbox and Private previews. The [installed monitor](../../tools/m4-installed-receive.bash)
+at `566442f` privately verified the existing bond. BlueZ resolution,
+secure MAP, MNS and a completed inbox scan passed. The operator confirmed
+selection and privacy, then closed Classic.
+
+One separately authorized incoming message advanced the sequence once.
+The latest page had one new direct item. The operator clicked one generic
+popup and confirmed that the correct conversation opened without manual
+selection. The monitor observed launch and the GUI still open after
+22 seconds. The operator noticed a delay between window display and
+conversation display. No physical latency measurement was taken.
+
+After pause the installed CLI found the latest item once in offline search.
+The operator reopened Classic normally and confirmed no stale navigation.
+History retained generic alerts without sender or message details. The
+service stayed active with no restart, login startup disabled, profiles
+disconnected and outbox empty. No outbound submission, queue entry,
+contact import, pairing or retry occurred. No repeat is authorized.
+
+## M4 live notification launch speed
+
+On 2026-12-19 PST the installed Classic client on Omarchy was updated
+to `0c550dd4af182ed366c3d6f223176348abdc19b8` using the
+[GUI-only procedure](../development/desktop.md#installed-latency-check)
+at `fb21e17`. All three installed executables matched the release build.
+The unchanged daemon and CLI needed no replacement. The ordinary user
+service remained running. The starting route was paused with an empty
+outbox. The operator verified the intended paired phone privately.
+BlueZ resolution, secure MAP, MNS and a complete scan passed.
+
+The operator confirmed Private previews and closed Classic. One separately
+authorized direct message arrived. The monitor observed the GUI launch,
+one new direct item and one sequence increment after 22 seconds. The
+operator clicked the fresh generic alert and reported that the correct
+conversation opened automatically with no noticeable delay after the
+window appeared. This is a qualitative observation from one live run.
+The [synthetic timings](../development/desktop.md#opening-a-conversation-promptly)
+measure a different interval.
+
+The GUI remained open at closeout. The monitor paused the route and
+verified an empty outbox. The installed CLI found the latest item once
+in offline search. MAP and MNS were disconnected, service restarts were
+zero and login startup remained disabled. No send, queue entry, contact
+import, pairing or retry occurred. No repeat is authorized.
 
 ## M4 installed notification routing
 

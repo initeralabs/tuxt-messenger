@@ -147,6 +147,19 @@ def lifecycle(root, previous, current):
         return data
 
     fixture = [secrets.token_hex(32), secrets.token_hex(8)+"@example.invalid", secrets.token_hex(20)]
+    # A fresh GUI installation must work without ever installing the CLI.
+    if len(current) == 2:
+        assert not previous
+        pacman("-U", *("/pkg/"+p.name for p in current))
+        pacman("-Qk", "tuxt-daemon", "tuxt-gui")
+        pacman("-Q", "tuxt-cli", expected_error=b"package 'tuxt-cli' was not found")
+        test("gui")
+        pacman("-R", "tuxt-gui", "tuxt-daemon")
+        for name in ("tuxt-gui", "tuxt-daemon"):
+            pacman("-Q", name, expected_error=f"package '{name}' was not found".encode())
+        print("Fresh GUI without CLI passed", flush=True)
+        return
+
     if previous:
         older = install(previous)
         test("seed")
@@ -202,6 +215,8 @@ if __name__ == "__main__":
             parser.error("Each archive must have a distinct filename")
         if any(Path("/usr/bin", name).exists() for name in ("tuxt", "tuxtd", "tuxt-gui")):
             raise SystemExit("Requires an Arch host without Tuxt installed")
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            lifecycle(Path(directory), [], [args.current[0], args.current[2]])
         for previous in ([], args.previous):
             with tempfile.TemporaryDirectory(dir="/tmp") as directory:
                 lifecycle(Path(directory), previous, args.current)

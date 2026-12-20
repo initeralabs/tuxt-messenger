@@ -71,6 +71,7 @@ pub struct Live {
     status: Label,
     notice: Label,
     access: Label,
+    review_access: Button,
     back: Button,
     rail: Button,
     collapsed: Cell<bool>,
@@ -80,6 +81,7 @@ pub struct Live {
     target: RefCell<Option<Target>>,
     rows: RefCell<Vec<Value>>,
     generation: Cell<u64>,
+    desktop_wake: Rc<tokio::sync::Notify>,
     watching: Cell<bool>,
     retry_ms: Cell<u64>,
     resume: RefCell<Option<Resume>>,
@@ -138,6 +140,9 @@ impl Live {
         access.set_margin_start(12);
         access.set_margin_end(12);
         root.append(&access);
+        let review_access = Button::with_label("Review outbox to continue…");
+        review_access.set_visible(false);
+        root.append(&review_access);
         let notice = wrapped("", "body");
         notice.set_visible(false);
         notice.set_margin_start(12);
@@ -155,6 +160,7 @@ impl Live {
             status,
             notice,
             access,
+            review_access,
             back,
             rail,
             collapsed: Cell::default(),
@@ -164,6 +170,7 @@ impl Live {
             target: RefCell::default(),
             rows: RefCell::default(),
             generation: Cell::default(),
+            desktop_wake: Rc::default(),
             watching: Cell::default(),
             retry_ms: Cell::default(),
             resume: RefCell::default(),
@@ -246,6 +253,12 @@ impl Live {
             }
         ));
         ui.shortcuts(window);
+        let wake = ui.desktop_wake.clone();
+        window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                wake.notify_one();
+            }
+        });
         window.connect_realize(glib::clone!(
             #[strong]
             ui,
@@ -355,6 +368,7 @@ impl Live {
 
     fn clear_view(&self) {
         self.access.set_visible(false);
+        self.review_access.set_visible(false);
         self.access.set_text("");
         self.open_result.set(false);
         self.selection.set(self.selection.get() + 1);
@@ -515,14 +529,15 @@ impl Live {
                         if !changed && let Some(id) = arrival.as_deref() {
                             ui.record_arrival(&view, id);
                         }
-                        ui.data.replace(Some(view));
+                        // The pending desktop click can only be resolved once
+                        // an unlocked, revision-checked selection is available.
+                        let selected = view.selected().is_some();
+                        let old = ui.data.replace(Some(view));
+                        if selected && old.as_ref().and_then(Snapshot::selected).is_none() {
+                            ui.desktop_wake.notify_one();
+                        }
                         ui.render_list();
-                        if ui
-                            .data
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|v| v.selected().is_some())
-                        {
+                        if selected {
                             ui.update_status();
                         }
                         if ui.target.borrow().is_some() {
@@ -991,6 +1006,22 @@ pub(super) fn exercise() {
         .default_width(960)
         .default_height(640)
         .build();
+    // A cold notification launch must resolve without a periodic renewal.
+    ACTIVATE.store(true, SeqCst);
+    let launch = std::time::Instant::now();
+    let ui = Live::mount(&window);
+    window.present();
+    wait_for(|| find(ui.detail.upcast_ref(), "Send…").is_some());
+    eprintln!("synthetic_launch_ms={}", launch.elapsed().as_millis());
+    assert!(matches!(*ui.target.borrow(), Some(Target::Address(_))));
+    assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    window.close();
+    drop(ui);
+    let window = gtk::Window::builder()
+        .title("Interaction")
+        .default_width(960)
+        .default_height(640)
+        .build();
     let ui = Live::mount(&window);
     window.present();
     wait_for(|| ui.list.first_child().is_some() && ui.data.borrow().is_some());
@@ -1250,6 +1281,26 @@ pub(super) fn exercise() {
     start();
     wait_for(|| dialog_has("Codes match"));
     click("Codes match");
+    wait_for(|| APPROVALS.load(SeqCst) == 1);
+    let cancel = find(
+        ui.dialog.borrow().as_ref().unwrap().upcast_ref(),
+        "Cancel pairing",
+    )
+    .unwrap();
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap()).as_ref()
+            == Some(cancel.upcast_ref())
+    );
+    let guidance = cancel
+        .prev_sibling()
+        .unwrap()
+        .prev_sibling()
+        .unwrap()
+        .downcast::<Label>()
+        .unwrap();
+    assert!(guidance.wraps() && guidance.text().contains(setup::IPHONE_ACCESS));
+    assert!(guidance.text().contains("Once paired"));
+    FINISH_PAIR.notify_one();
     wait_for(|| APPROVALS.load(SeqCst) == 1 && !ui.busy.get());
     wait_for(|| dialog_has("Review outbox before connecting"));
     assert_eq!(RESUMES.load(SeqCst), 0);
@@ -1336,10 +1387,15 @@ pub(super) fn exercise() {
     assert_eq!(RESUMES.load(SeqCst), 0);
     click("Resume selected phone");
     wait_for(|| RESUMES.load(SeqCst) == 1 && !ui.busy.get());
-    for attempt in [4, 5] {
+    for attempt in [4, 5, 6] {
         start();
         wait_for(|| PAIRS.load(SeqCst) == attempt && !ui.busy.get());
+        assert!(ui.dialog.borrow().is_none());
+        if attempt == 5 {
+            assert!(ui.notice.text().contains("expired"));
+        }
     }
+    assert!(!ui.access.is_visible());
     assert_eq!(APPROVALS.load(SeqCst), 1);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     ACCESS_DENIED.store(true, SeqCst);
@@ -1347,10 +1403,16 @@ pub(super) fn exercise() {
     wait_for(|| ui.access.is_visible() && ui.access.text().contains("notification registration"));
     assert!(ui.access.text().contains("Show Notifications"));
     assert!(ui.access.text().contains("Paired"));
-    ACCESS_DENIED.store(false, SeqCst);
-    ui.refresh();
+    assert!(ui.review_access.is_visible());
+    assert!(ui.review_access.grab_focus() && ui.review_access.activate());
+    wait_for(|| dialog_has("Resume selected phone"));
+    let (check, _) = controls();
+    assert_eq!(RESUMES.load(SeqCst), 1);
+    check.activate();
+    click("Resume selected phone");
+    wait_for(|| RESUMES.load(SeqCst) == 2 && !ui.busy.get() && !ui.review_access.is_visible());
     wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
-    assert_eq!(PAIRS.load(SeqCst), 5);
+    assert_eq!(PAIRS.load(SeqCst), 6);
     ui.close_dialog();
     ui.show_list();
     ui.search.set_text("group");
@@ -1403,5 +1465,5 @@ pub(super) fn exercise() {
     SYNC_INBOX.store(false, SeqCst);
     RELEASE_INBOX.notify_one();
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
-    assert_eq!(PAIRS.load(SeqCst), 5);
+    assert_eq!(PAIRS.load(SeqCst), 6);
 }

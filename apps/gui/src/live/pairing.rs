@@ -300,7 +300,7 @@ impl Live {
                             dialog.close();
                             return;
                         }
-                        let waiting = "Confirm pairing on your phone…";
+                        let waiting = &format!("Confirm on your phone. Once paired, Tuxt stays paused until you resume. {} Return to Tuxt to check progress.", setup::IPHONE_ACCESS);
                         progress.set_text(waiting);
                         progress.announce(waiting, gtk::AccessibleAnnouncementPriority::Medium);
                         cancel.grab_focus();

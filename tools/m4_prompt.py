@@ -10,7 +10,7 @@ def prompt(channel, fixture, mode="spare"):
     from gi.repository import Gtk, GLib
     loop = GLib.MainLoop()
     confirm = mode == "permission"
-    window = Gtk.Window(title={"spare": "Tuxt · Verify spare iPhone", "target": "Tuxt · Identify test iPhone",
+    window = Gtk.Window(title={"spare": "Tuxt · Verify paired iPhone", "target": "Tuxt · Identify test iPhone",
                                "permission": "Tuxt · Permission setup"}[mode])
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
     for side in ("top", "bottom", "start", "end"):
@@ -22,7 +22,7 @@ def prompt(channel, fixture, mode="spare"):
                              "Continue only if connected and the switch is missing.\n\n"
                              "One MAP handshake, then close. No inbox, contacts or sending."))
     else:
-        who = "test iPhone" if mode == "target" else "spare"
+        who = "test iPhone" if mode == "target" else "intended iPhone"
         box.append(Gtk.Label(label=f"Type the {who}’s Bluetooth address with colons.\nSettings → General → About → Bluetooth"))
         entry = Gtk.PasswordEntry()
         entry.set_show_peek_icon(False)

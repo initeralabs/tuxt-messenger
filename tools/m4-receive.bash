@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # --rehearse uses an absent system bus and disposable headless display.
 # --background waits for an inbound change after exit, then opens offline history.
-# --check-only reads cached properties. --live requires private operator consent.
+# --verified-check-only adds a masked local choice to the passive cache check. --live requires private operator consent.
 set +x
 set -euo pipefail
 [[ -z ${CI:-} ]] || exit 2
@@ -13,7 +13,7 @@ export PATH=/usr/bin:/bin LC_ALL=C.UTF-8
 fail() { echo "m4_receive=$1"; exit 2; }
 ((UID != 0 && UID == EUID && $# == 1)) || fail invalid_invocation
 case $1 in
-    --rehearse|--check-only|--rehearse-contacts|--rehearse-email) families=AF_UNIX ;;
+    --rehearse|--check-only|--verified-check-only|--rehearse-contacts|--rehearse-email) families=AF_UNIX ;;
     --verified-live|--live|--background|--contacts|--email) families="AF_UNIX AF_BLUETOOTH" ;;
     *) fail invalid_invocation ;;
 esac
@@ -261,7 +261,7 @@ try:
                                capture_output=True,timeout=5).returncode==1)
         stage="cached_bond"
         expected=None
-        if mode=="--verified-live":
+        if mode in ("--verified-live","--verified-check-only"):
             stage="verification"
             with tempfile.TemporaryDirectory(prefix="tuxt-prompt-",dir="/dev/shm") as temp:
                 env=dict(environment(Path(temp)), WAYLAND_DISPLAY=str(display), GDK_BACKEND="wayland",
@@ -270,7 +270,7 @@ try:
                 require(len(expected)==17)
             stage="cached_bond"
         locator=cached_locator(True, expected=expected)
-        if mode=="--check-only":
+        if mode in ("--check-only","--verified-check-only"):
             print("m4_prerequisites=pass")
             sys.exit(0)
     if mode=="--verified-live":
