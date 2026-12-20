@@ -81,6 +81,17 @@ def session(call,locator):
     require(empty(call("outbox","--revision",str(rev)),rev))
     return rev
 
+def observe_launch(is_open, delay):
+    # A short-lived GUI may have exited by the final duplicate check.
+    # An observed process alone cannot establish which thread opened.
+    seen=False
+    for _ in range(22):
+        if not seen and is_open():
+            print("gui_launch=observed")
+            seen=True
+        delay(1)
+    return seen
+
 def monitor(rev):
     global stage
     stage="profiles"
@@ -116,7 +127,7 @@ def monitor(rev):
         require(ready(s))
         if s["sequence"]!=before["sequence"]:
             print("inbound_change=observed")
-            time.sleep(22)
+            observe_launch(gui,time.sleep)
             require(ready(verify(rev,False)) and one(before,cli("messages")))
             print("single_direct_commit=pass")
             print("gui_after_alert="+("open" if gui() else "closed"))
@@ -161,6 +172,9 @@ def rehearse():
             "outbox":dict(before,truncated=False)}[cmd]
     require(session(fixture,b"fixture")==1)
     require(not empty(dict(before,truncated=True),1))
+    samples=iter([False,True,False])
+    require(observe_launch(lambda:next(samples),lambda _:None))
+    require(not observe_launch(lambda:False,lambda _:None))
     print("synthetic_installed=pass")
 try:
     require(restricted() and swap_disabled())

@@ -106,7 +106,9 @@ history. Use a private desktop and a verified empty outbox.
 1. Rehearse the installed preflight, backup, status and receive scripts with
    `--rehearse`. Verify the candidate with
    `bash tools/m4-install-candidate.bash --verify`. The hashes identify
-   only the exact local archives. No physical step belongs in CI.
+   only the exact local archives. For the generic notification history
+   update at `0e84050`, use `--verify-update` instead. No physical step
+   belongs in CI.
 2. With fresh authorization, while stopped, use
    `bash tools/m4-installed-preflight.bash --offline-review` for existing
    history. The helper checks all outbox states using read-only SQLCipher
@@ -115,7 +117,9 @@ history. Use a private desktop and a verified empty outbox.
    inconclusive or work is outstanding. For multiple cached phones use
    `bash tools/m4-receive.bash --verified-check-only` and verify locally.
 3. Only with approval for installation use the candidate installer with
-   `--install` in a private terminal. Obtain migration and backup approval
+   `--install` in a private terminal. For the same-version replacement
+   stop the paused service, close Classic and use `--update` instead.
+   Verify with `--check-installed-update` before startup. Obtain migration and backup approval
    before starting a service with older data. The one-time
    `bash tools/m4-backup-history.bash --backup` copies the closed encrypted
    database alongside the data directory under `tuxt-before-e170e9a`.
@@ -130,7 +134,8 @@ history. Use a private desktop and a verified empty outbox.
    close Classic within 150 seconds. Only after background readiness
    and explicit incoming approval arrange one direct message within
    five minutes. Click the alert promptly and leave Classic open.
-5. The monitor checks the sequence and latest page after 22 seconds,
+5. After a change the monitor samples for a GUI launch during the next
+   22 seconds. It checks the sequence and latest page,
    then requests pause and checks the outbox. It cannot see the notification
    or confirm which thread was shown. Independently verify status, alert
    count, activation, offline search and privacy. If interrupted or a
