@@ -39,7 +39,7 @@ private input and output off chat and command lines.
   before following step 27 of the [daemon guide](m3-daemon-validation.md).
 - [Selection and key loss](../research/hardware.md#m4-device-selection-and-keyring-loss)
   passed with one real phone, a synthetic offline selection and a separate
-  disposable keyring test. Two physical phones remain untested on M4.
+  disposable keyring test. Switching between two physical phones remains untested.
 - [Installed GUI restart](../research/hardware.md#m4-installed-gui-during-service-restart)
   initially required Refresh. The updated GUI automatically recovered
   in a headless systemd check and the [installed retest](../research/hardware.md#installed-automatic-recovery-retest).
@@ -50,10 +50,14 @@ private input and output off chat and command lines.
   fresh scan after restoration passed. A timed follow-up during an active
   session observed callback loss, transport closure and a gap without an
   explicit denial. Sharing is back on and the fresh recovery scan passed.
-- The local branch passed 246 workspace tests, the isolated GTK test,
+- The pairing branch passed 265 workspace tests, the isolated GTK test,
   formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
-- [Integrated first pairing](m4.md#interactive-pairing-validation) awaits independent validation on the reserved unpaired phone. Preserve
-  the existing bond. Orca was unavailable. Installed theme changes require
+- [Integrated first pairing](m4.md#physical-results-on-the-spare-iphone)
+  produced one matching comparison and a bond. The separate existing-bond
+  retest passed MAP, MNS, empty inbox synchronization and normal shutdown.
+  Preserve the spare’s bond. First-run composer timing, spoken confirmation
+  and other [independent checks](m4.md#remaining-independent-acceptance)
+  remain open. Installed theme changes require
   consent. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
   passed on a private activation bus with synthetic threads. Notification
   history and lock transitions with the installed client remain open.

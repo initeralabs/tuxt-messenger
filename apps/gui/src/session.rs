@@ -42,6 +42,7 @@ pub async fn call(revision: Option<i64>, method: Method) -> Result<Value> {
 
 #[derive(Clone, PartialEq)]
 pub struct Snapshot {
+    pub query: String,
     pub status: Value,
     pub devices: Vec<Value>,
     pub rows: Vec<Value>,
@@ -87,6 +88,7 @@ pub async fn snapshot(limit: usize, query: String) -> Result<Snapshot> {
         return Err(Error::Expired);
     }
     let mut view = Snapshot {
+        query: query.clone(),
         status,
         devices: array(&devices, "devices")?.clone(),
         rows: vec![],
@@ -280,6 +282,8 @@ pub(crate) mod fixture {
     pub static RECEIPTS: AtomicUsize = AtomicUsize::new(0);
     pub static CANCELS: AtomicUsize = AtomicUsize::new(0);
     pub static SAVES: AtomicUsize = AtomicUsize::new(0);
+    pub static SEARCH_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub static SEARCH_STARTED: AtomicBool = AtomicBool::new(false);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
     pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
@@ -376,6 +380,15 @@ pub(crate) mod fixture {
                     }
                 }
                 Method::Drafts { .. } => json!({"recipients":[]}),
+                Method::Search { query } if query == "group" => {
+                    SEARCH_STARTED.store(true, SeqCst);
+                    let _guard = SEARCH_GATE.lock().await;
+                    json!({"truncated":false,"rows":[{
+                        "message_id":ID,"status":"received","read_only":true,
+                        "ambiguous":false,"suspected_group":true
+                    }]})
+                }
+                Method::Search { .. } => json!({"truncated":false,"rows":[]}),
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
                 Method::History {
                     address,

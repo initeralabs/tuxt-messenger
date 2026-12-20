@@ -64,6 +64,7 @@ pub struct Live {
     window: glib::WeakRef<gtk::Window>,
     split: gtk::Paned,
     search: gtk::SearchEntry,
+    open_result: Cell<bool>,
     list: Box,
     top: Box,
     detail: Box,
@@ -146,6 +147,7 @@ impl Live {
             window: window.downgrade(),
             split,
             search,
+            open_result: Cell::default(),
             list,
             top,
             detail,
@@ -198,6 +200,31 @@ impl Live {
                 ui.render_list();
             }
         ));
+        ui.search.connect_changed(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.open_result.set(false)
+        ));
+        // IME preedit precedes the committed text's changed signal. A pending
+        // search reply must not take focus while the user is composing.
+        if let Some(input) = ui.search.delegate().and_downcast::<gtk::Text>() {
+            input.connect_preedit_changed(glib::clone!(
+                #[weak]
+                ui,
+                move |_, preedit| {
+                    if !preedit.is_empty() {
+                        ui.open_result.set(false);
+                    }
+                }
+            ));
+        }
+        let search_focus = gtk::EventControllerFocus::new();
+        search_focus.connect_leave(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.open_result.set(false)
+        ));
+        ui.search.add_controller(search_focus);
         ui.search.connect_search_changed(glib::clone!(
             #[weak]
             ui,
@@ -210,8 +237,9 @@ impl Live {
             #[weak]
             ui,
             move |_| {
-                if let Some(row) = ui.list.first_child().and_downcast::<Button>() {
-                    row.emit_clicked();
+                if ui.search.text().trim().len() <= 4096 {
+                    ui.open_result.set(true);
+                    ui.open_search_result();
                 }
             }
         ));
@@ -269,6 +297,34 @@ impl Live {
         self.search.set_visible(!rail);
         self.status.set_visible(!rail);
     }
+    fn open_search_result(&self) {
+        // Enter can precede both GTK's search debounce and the SDK reply.
+        if !self.open_result.get()
+            || !self
+                .data
+                .borrow()
+                .as_ref()
+                .is_some_and(|view| view.query == self.search.text().trim())
+        {
+            return;
+        }
+        self.open_result.set(false);
+        if !self.search.is_mapped() || self.search.focus_child().is_none() {
+            return;
+        }
+        if let Some(row) = self.list.first_child().and_downcast::<Button>()
+            && row.has_css_class("thread")
+        {
+            row.emit_clicked();
+        } else if self
+            .data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.selected().is_some())
+        {
+            self.announce("No conversations found");
+        }
+    }
     fn show_list(&self) {
         self.showing.set(false);
         self.layout();
@@ -278,8 +334,13 @@ impl Live {
         self.notice.set_text(text);
         self.notice.set_visible(!text.is_empty());
         if !text.is_empty() {
-            self.notice
-                .announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+            self.announce(text);
+        }
+    }
+    fn announce(&self, text: &str) {
+        // Only the window is always mapped, including the first notice and narrow tiles.
+        if let Some(window) = self.window.upgrade() {
+            window.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
         }
     }
 
@@ -293,6 +354,7 @@ impl Live {
     fn clear_view(&self) {
         self.access.set_visible(false);
         self.access.set_text("");
+        self.open_result.set(false);
         self.selection.set(self.selection.get() + 1);
         self.data.take();
         self.target.take();
@@ -383,8 +445,7 @@ impl Live {
             return;
         }
         *self.unread.borrow_mut().entry(target).or_default() += 1;
-        self.list
-            .announce("New message", gtk::AccessibleAnnouncementPriority::Medium);
+        self.announce("New message");
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -433,6 +494,12 @@ impl Live {
                     if changed {
                         ui.reset();
                         ui.tell("Phone selection changed.");
+                        // Reset cleared the old device's query. Discard its filtered
+                        // snapshot before the empty search can activate a stale row.
+                        if !view.query.is_empty() {
+                            ui.refresh();
+                            return;
+                        }
                     } else if let Some(old) = resume {
                         for draft in ui.drafts.borrow().values() {
                             draft.resume();
@@ -462,6 +529,7 @@ impl Live {
                             ui.welcome();
                         }
                     }
+                    ui.open_search_result();
                     if ui.data.borrow().as_ref().unwrap().selected().is_some()
                         && !ui.watching.replace(true)
                     {
@@ -634,6 +702,7 @@ impl Live {
     }
 
     fn open(self: &Rc<Self>, target: Target) {
+        self.open_result.set(false);
         self.unread.borrow_mut().remove(&target);
         self.target.replace(Some(target));
         self.rows.take();
@@ -802,13 +871,12 @@ impl Live {
         }
         self.rows.replace(rows);
         if focus {
-            self.detail.announce(
+            self.announce(
                 if target.recipient(&self.rows.borrow()).is_some() && !receive_only() {
                     "Direct conversation"
                 } else {
-                    "Read-only conversation"
+                    "Read-only conversation. Replies are unavailable."
                 },
-                gtk::AccessibleAnnouncementPriority::Medium,
             );
         }
         if focus && !self.restore_editor() {
@@ -828,6 +896,72 @@ impl Live {
             glib::ControlFlow::Break
         });
     }
+}
+
+#[cfg(test)]
+pub(super) fn speech_examples(automatic: bool) {
+    glib::set_prgname(Some("tuxt-status"));
+    glib::set_application_name("Tuxt status examples");
+    use crate::session::fixture::SUBMISSIONS;
+    use std::sync::atomic::Ordering::SeqCst;
+    let window = gtk::Window::builder()
+        .title("Tuxt · Synthetic status examples")
+        .default_width(760)
+        .default_height(480)
+        .build();
+    let ui = Live::mount(&window);
+    // Keep the initial snapshot. Do not poll the fixture between examples.
+    ui.watching.set(true);
+    window.present();
+    crate::interaction_tests::wait_for(|| ui.data.borrow().is_some());
+    let panel = column(12, 10);
+    panel.append(&label(
+        "Synthetic examples only · Space for next status",
+        "heading",
+    ));
+    let next = Button::with_label("Next status example");
+    panel.append(&next);
+    ui.split.set_sensitive(false);
+    ui.split
+        .parent()
+        .and_downcast::<Box>()
+        .unwrap()
+        .prepend(&panel);
+    let step = Rc::new(Cell::new(0usize));
+    next.connect_clicked(glib::clone!(
+        #[strong]
+        ui,
+        #[strong]
+        step,
+        move |_| {
+            let n = step.get();
+            step.set(n + 1);
+            if n < 3 {
+                {
+                    let mut data = ui.data.borrow_mut();
+                    let status = &mut data.as_mut().unwrap().status;
+                    status["paused"] = false.into();
+                    status["map"] = (n != 1).into();
+                    status["gap"] = (n == 1).into();
+                }
+                ui.update_status();
+            } else {
+                let status = ["queued", "accepted", "unknown"][(n - 3) % 3];
+                ui.tell(state(&serde_json::json!({"status":status})));
+            }
+        }
+    ));
+    next.grab_focus();
+    while window.is_visible() && !(automatic && step.get() >= 6) {
+        glib::MainContext::default().iteration(true);
+    }
+    if automatic {
+        // Let Orca consume the last event before the private window exits.
+        glib::MainContext::default().block_on(glib::timeout_future(Duration::from_secs(1)));
+        window.close();
+    }
+    assert!(step.get() >= 6);
+    assert_eq!(SUBMISSIONS.load(SeqCst), 0);
 }
 
 #[cfg(test)]
@@ -858,6 +992,73 @@ pub(super) fn exercise() {
     let ui = Live::mount(&window);
     window.present();
     wait_for(|| ui.list.first_child().is_some() && ui.data.borrow().is_some());
+    // Hold the SDK reply while a new IME composition starts. The committed
+    // query stays identical, but the previous Enter must no longer navigate.
+    let gate = SEARCH_GATE.try_lock().unwrap();
+    let input = ui.search.delegate().and_downcast::<gtk::Text>().unwrap();
+    ui.search.grab_focus();
+    ui.search.set_text("group");
+    ui.search.emit_activate();
+    assert!(ui.target.borrow().is_none());
+    wait_for(|| SEARCH_STARTED.load(SeqCst));
+    assert!(ui.open_result.get());
+    input.emit_preedit_changed("ㄱ");
+    drop(gate);
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query == "group")
+    });
+    assert!(ui.target.borrow().is_none());
+    assert!(input.is_focus());
+    assert_eq!(ui.search.text(), "group");
+    input.emit_preedit_changed("");
+    assert!(!ui.open_result.get());
+    // A new Enter still works before the next matching reply.
+    ui.search.set_text("");
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query.is_empty())
+    });
+    ui.search.set_text("group");
+    ui.search.emit_activate();
+    assert!(ui.target.borrow().is_none());
+    wait_for(|| matches!(*ui.target.borrow(), Some(Target::Isolated(_))));
+    assert!(ui.drafts.borrow().is_empty());
+    ui.show_list();
+    ui.search.set_text("missing");
+    ui.search.emit_activate();
+    ui.search.set_text("");
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query.is_empty())
+    });
+    assert!(matches!(*ui.target.borrow(), Some(Target::Isolated(_))));
+    // Moving focus away before the result arrives cancels deferred Enter.
+    ui.search.set_text("missing");
+    ui.search.emit_activate();
+    ui.rail.grab_focus();
+    assert!(!ui.open_result.get());
+    ui.search.grab_focus();
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query == "missing")
+    });
+    ui.search.set_text("");
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query.is_empty())
+    });
+    assert!(matches!(*ui.target.borrow(), Some(Target::Isolated(_))));
     ui.rail.emit_clicked();
     assert!(!ui.search.get_visible());
     ui.rail.emit_clicked();
@@ -1040,6 +1241,21 @@ pub(super) fn exercise() {
     ui.refresh();
     wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
     assert_eq!(PAIRS.load(SeqCst), 5);
+    ui.close_dialog();
+    ui.show_list();
+    ui.search.set_text("group");
+    wait_for(|| {
+        ui.data
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.query == "group")
+    });
+    REVISION.store(4, SeqCst);
+    ui.refresh();
+    wait_for(|| ui.current(4));
+    assert!(ui.search.text().is_empty());
+    assert!(ui.data.borrow().as_ref().unwrap().query.is_empty());
+    assert!(ui.target.borrow().is_none());
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     window.close();
 
