@@ -79,6 +79,9 @@ def run(root,display):
                 require(page["revision"]==1 and page["rows"]==[] and not page["truncated"])
             seen=set()
             ready=False
+            def profiles_ready(status):
+                return (all(status.get(key) is True for key in ("paired","map","mns"))
+                        and all(status.get(key) is False for key in ("gap","paused","permission_required")))
             def observe(status):
                 require(status["revision"]==1 and not status["pbap"] and not status["ancs"])
                 for key,ok in (("selection",True),("paired",status["paired"]),
@@ -91,7 +94,7 @@ def run(root,display):
                     report("permission=required")
                     report("denial_stage="+denial)
                     return False
-                return "map" not in seen or status["map"]
+                return all(key not in seen or status[key] for key in ("paired","map","mns"))
             start=time.monotonic()
             try:
                 if live:
@@ -114,25 +117,32 @@ def run(root,display):
                                     ready=False
                                     break
                                 verify_empty()
-                                ready=status["map"] and status["mns"] and not status["gap"] and not status["paused"]
+                                ready=profiles_ready(status)
                                 if ready and "ready" not in seen:
                                     seen.add("ready")
-                                    report("profiles=ready")
+                                    report(f"profiles_ready_seconds={int(time.monotonic()-start)}")
                             else:
                                 require(not seen)
+                        ready=ready and app.poll()==0
                         report(f"window_end_seconds={int(time.monotonic()-start)}")
                 else:
                     sample=cli("status")
                     require(observe(sample) and seen=={"selection"})
                     verify_empty()
-                    synthetic=dict(sample,map=True,mns=True,gap=False,paused=False)
+                    synthetic=dict(sample,paired=True,map=True,mns=True,gap=False,paused=False)
+                    require(profiles_ready(synthetic))
+                    for key in ("paired","map","mns","gap","paused","permission_required"):
+                        require(not profiles_ready(dict(synthetic,**{key:not synthetic[key]})))
                     require(observe(synthetic) and {"map","mns","scan_complete"} <= seen)
+                    require(not observe(dict(synthetic,mns=False)))
                     require(not observe(sample))
                     require(not observe(dict(sample,permission_required=True,denial_stage="handshake")))
                     ready=True
             finally:
                 stage="closeout"
                 status=cli("status")
+                if live:
+                    ready=ready and profiles_ready(status)
                 if not status["locked"] and status["configured"]:
                     require(cli("pause")["connected"] is False)
                     registry=cli("devices")

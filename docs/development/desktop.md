@@ -79,3 +79,16 @@ default). Never copy the history into test output. Leave alerts untouched.
 
 The runner does not read or clear desktop history. These checks cannot
 establish what happens to a preview handed to the desktop before locking.
+
+## Combined installed check
+
+With approval to install and start the ordinary user service, first confirm
+an empty outbox, Private previews and an isolated intended selection. Stop
+if prior work could dispatch. Verify MAP, MNS and a complete scan, record
+the baseline inbound count privately and exit GTK. After separate approval
+for one incoming direct message, require exactly one eligible generic alert.
+Click within five seconds. Check the intended conversation, one new stored
+item and no duplicates. Reopen after the action expires to check for stale
+routing. Pause, search offline, check the empty outbox and verify notification
+history stayed private. Stop on ambiguity. Record aggregate counts only.
+Never repeat the message to compensate for an expired action.
