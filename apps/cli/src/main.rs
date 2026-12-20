@@ -126,7 +126,10 @@ fn method(args: &[&str], reader: impl Read) -> Result<Method, Error> {
             }
         }
         #[cfg(debug_assertions)]
-        ["validation-permission-setup"] => Method::ResumePermissionSetup { revision: 1 },
+        ["validation-permission-setup"] => Method::ResumePermissionSetup {
+            revision: 1,
+            setup_id: Uuid::now_v7().to_string(),
+        },
         ["connect" | "resume"] => Method::Connect,
         ["disconnect" | "pause"] => Method::Disconnect,
         ["pair"] => Method::Pair {

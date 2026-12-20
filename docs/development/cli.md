@@ -106,7 +106,7 @@ GUI-only SDK additions to v2 require a matching daemon build.
   recipients plus a truncation flag. Fetch each draft by revision before
   editing. Deleted drafts retain their revision but disappear from this list.
 - Classic uses `Client::pair_new` on one v2 admin socket. It sends
-  `devices.pair_new` with locator and revision and requires a new bond.
+  `devices.pair_new` with locator, revision and a fresh non-nil UUID `setup_id`. It requires a new bond.
   An already paired scan result fails closed. Only the older
   `Client::pair_interactive` method allows reuse through
   `devices.pair_interactive`. A private prompt returns revision,
@@ -118,12 +118,17 @@ GUI-only SDK additions to v2 require a matching daemon build.
   `paired_paused: true` and revision. Only a separate reviewed connection
   opens MAP. Only the older RPC can return `connected: true` on reuse.
   Never replay a lost response.
-- `devices.resume_permission_setup` takes the selected revision on a v2
+- `devices.resume_permission_setup` takes the selected revision and `setup_id` on a v2
   admin socket after empty outbox review. It performs at most one MAP
   handshake on a paused route. Success returns the revision with
   `handshake: true` and `paused: true`. This does not certify permission.
   Close the socket to cancel. Never fall back to `devices.connect` on
   error or a missing reply.
+- Keep the same setup ID through a permission review or create a new one
+  for a standalone setup. On dismissal, `devices.release_setup` takes the
+  revision and setup ID. Only the current paused owner can release its
+  temporary connection. A stale close returns `released: false` without
+  pausing a newer session. Never substitute an unconditional disconnect.
 - On a dedicated v2 admin socket, call `devices.scan_next` with the current
   revision repeatedly until `finished` is true. Each intermediate reply
   carries discovery results. Close the socket to stop early. Use a new

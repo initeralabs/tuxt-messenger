@@ -31,6 +31,7 @@ impl Session {
                         | Method::ScanNext { .. }
                         | Method::Discover { .. }
                         | Method::PairInteractive { .. }
+                        | Method::ReleaseSetup { .. }
                         | Method::ResumePermissionSetup { .. }
                         | Method::PairNew { .. }
                         | Method::ConfirmPair { .. }
@@ -69,7 +70,8 @@ impl Session {
             | Method::ScanNext { revision }
             | Method::Drafts { revision }
             | Method::PairInteractive { revision, .. }
-            | Method::ResumePermissionSetup { revision }
+            | Method::ReleaseSetup { revision, .. }
+            | Method::ResumePermissionSetup { revision, .. }
             | Method::PairNew { revision, .. }
             | Method::ConfirmPair { revision, .. }
             | Method::CancelPair { revision }

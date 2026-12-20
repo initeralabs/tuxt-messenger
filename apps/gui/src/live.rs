@@ -1200,7 +1200,7 @@ pub(super) fn exercise() {
             .is_some_and(|w| find(w.upcast_ref(), label).is_some())
     };
     let choice = "Phone · Unpaired · Signal detected\nFixture\nTest";
-    let early = "Device · Unpaired · Signal unknown\nFixture\nEarly";
+    let early = "Device · Paired · Signal unknown\nFixture\nEarly";
     wait_for(|| dialog_has(early) && dialog_has("Stop scan"));
     wait_for(|| SCAN_WAITING.load(SeqCst) == 1);
     let early_button = find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), early).unwrap();
@@ -1211,6 +1211,8 @@ pub(super) fn exercise() {
     click("Start scan");
     wait_for(|| dialog_has(early) && dialog_has("Stop scan"));
     wait_for(|| SCAN_WAITING.load(SeqCst) == 2);
+    let retained = find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), early).unwrap();
+    assert!(retained.grab_focus());
     SCAN_GATE.notify_waiters();
     wait_for(|| dialog_has(choice) && dialog_has("Start scan"));
     assert!(!dialog_has("Device · Unpaired · Signal unknown\nOld\nLate"));
@@ -1222,7 +1224,11 @@ pub(super) fn exercise() {
         "Device · Paired · Signal unknown\nSaved\nName unavailable"
     ));
     assert_eq!(REVISION.load(SeqCst), 2);
-    click(choice);
+    assert_eq!(
+        find(ui.dialog.borrow().as_ref().unwrap().upcast_ref(), choice),
+        Some(retained.clone())
+    );
+    retained.emit_clicked();
     wait_for(|| ui.current(3) && dialog_has("Pair and review permissions"));
     assert_eq!(PAIRS.load(SeqCst), 0);
     click("Pair and review permissions");
@@ -1317,7 +1323,13 @@ pub(super) fn exercise() {
         wait_for(|| SETUP_RELEASES.load(SeqCst) == count && !ui.busy.get());
     }
     assert_eq!(RESUMES.load(SeqCst), 0);
-    ui.outbox();
+    // Reverse transition on the same locator. The retained button must
+    // now open ordinary review, never request another pairing.
+    ui.phones();
+    click("Start scan");
+    let paired = "Device · Paired · Signal unknown\nFixture\nTest";
+    wait_for(|| dialog_has(paired) && dialog_has("Start scan"));
+    click(paired);
     wait_for(|| dialog_has("Resume selected phone"));
     let (check, _) = controls();
     check.activate();

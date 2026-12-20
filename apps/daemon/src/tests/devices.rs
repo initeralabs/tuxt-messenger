@@ -906,7 +906,7 @@ async fn interactive_pair_is_private_single_use_and_durable_only_after_success()
     ));
     another(base.path())
         .await
-        .pair_new(1, locator.clone(), |code| async move {
+        .pair_new(1, locator.clone(), token(), |code| async move {
             code == format!("{:06}", 7)
         })
         .await
@@ -919,7 +919,7 @@ async fn interactive_pair_is_private_single_use_and_durable_only_after_success()
     assert!(
         another(base.path())
             .await
-            .pair_new(1, locator.clone(), |_| async {
+            .pair_new(1, locator.clone(), token(), |_| async {
                 panic!("existing bond prompted")
             })
             .await
@@ -1160,10 +1160,16 @@ async fn permission_setup_holds_pause_and_excludes_queue_and_recovery() {
     let id = save(&mut admin).await;
     admin.call(choose(&id, 0)).await.unwrap();
     let mut admin = another(base.path()).await;
-    let attempt = || Method::ResumePermissionSetup { revision: 1 };
+    let attempt = || Method::ResumePermissionSetup {
+        revision: 1,
+        setup_id: token(),
+    };
     assert!(matches!(
         admin
-            .call(Method::ResumePermissionSetup { revision: 0 })
+            .call(Method::ResumePermissionSetup {
+                revision: 0,
+                setup_id: token()
+            })
             .await,
         Err(Error::Expired)
     ));
@@ -1211,10 +1217,49 @@ async fn permission_setup_rejects_active_routes() {
     setup(&mut admin).await;
     assert!(matches!(
         admin
-            .call(Method::ResumePermissionSetup { revision: 1 })
+            .call(Method::ResumePermissionSetup {
+                revision: 1,
+                setup_id: token()
+            })
             .await,
         Err(Error::Conflict)
     ));
     assert_eq!(fake.setups.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stale_setup_close_cannot_disconnect_another_clients_resume() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Setup).await.unwrap();
+    let id = save(&mut admin).await;
+    admin.call(choose(&id, 0)).await.unwrap();
+    let mut first = another(base.path()).await;
+    let mut second = another(base.path()).await;
+    let start = |setup_id| Method::ResumePermissionSetup {
+        revision: 1,
+        setup_id,
+    };
+    let close = |setup_id| Method::ReleaseSetup {
+        revision: 1,
+        setup_id,
+    };
+    let a = token();
+    let b = token();
+    first.call(start(a.clone())).await.unwrap();
+    second.call(start(b.clone())).await.unwrap();
+    assert!(first.call(close(a)).await.unwrap()["released"] == false);
+    assert!(second.call(close(b.clone())).await.unwrap()["released"] == true);
+    assert!(second.call(close(b)).await.unwrap()["released"] == false);
+
+    let a = token();
+    first.call(start(a.clone())).await.unwrap();
+    second.call(Method::Connect).await.unwrap();
+    assert!(first.call(close(a)).await.unwrap()["released"] == false);
+    let status = second.call(Method::Status).await.unwrap();
+    assert!(status["revision"] == 1 && status["map"] == true && status["paused"] == false);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
     server.stop().await;
 }

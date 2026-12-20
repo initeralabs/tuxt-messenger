@@ -128,7 +128,9 @@ impl Policy {
                 Method::SaveDevice { .. } | Method::SelectDevice { revision: 0, .. } => {
                     !used.load(Ordering::Acquire)
                 }
-                Method::ResumePermissionSetup { revision: 1 } => !used.swap(true, Ordering::AcqRel),
+                Method::ResumePermissionSetup { revision: 1, .. } => {
+                    !used.swap(true, Ordering::AcqRel)
+                }
                 _ => false,
             };
         }
@@ -303,6 +305,7 @@ fn required(method: &Method) -> u8 {
         }
         Method::ScanNext { .. }
         | Method::Discover { .. }
+        | Method::ReleaseSetup { .. }
         | Method::ResumePermissionSetup { .. }
         | Method::PairNew { .. }
         | Method::PairInteractive { .. }
@@ -462,10 +465,16 @@ fn validation_restricts_methods_and_never_retries() {
     let setup = Policy::permission_validation(PathBuf::new());
     assert!(!setup.can_send());
     assert!(!setup.admit_method(&Method::Connect));
-    assert!(!setup.admit_method(&Method::ResumePermissionSetup { revision: 2 }));
+    assert!(!setup.admit_method(&Method::ResumePermissionSetup {
+        revision: 2,
+        setup_id: String::new()
+    }));
     assert!(!setup.admit_method(&Method::Contacts { refresh: false }));
     assert!(!setup.admit_method(&Method::Conversations));
-    assert!(setup.admit_method(&Method::ResumePermissionSetup { revision: 1 }));
+    assert!(setup.admit_method(&Method::ResumePermissionSetup {
+        revision: 1,
+        setup_id: String::new()
+    }));
     assert!(!setup.admit_method(&Method::Connect));
     assert!(setup.admit_method(&Method::Disconnect));
     let contacts = Policy::contact_validation(PathBuf::new(), false);
@@ -496,8 +505,16 @@ fn validation_restricts_methods_and_never_retries() {
         Method::ScanNext { revision: 0 },
         Method::Discover { scan: true },
         Method::CancelPair { revision: 0 },
-        Method::ResumePermissionSetup { revision: 1 },
+        Method::ResumePermissionSetup {
+            revision: 1,
+            setup_id: String::new(),
+        },
+        Method::ReleaseSetup {
+            revision: 1,
+            setup_id: String::new(),
+        },
         Method::PairNew {
+            setup_id: String::new(),
             locator: String::new(),
             revision: 0,
         },

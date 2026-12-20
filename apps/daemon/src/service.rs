@@ -61,7 +61,8 @@ pub struct Service {
     locked: AtomicBool,
     stopping: AtomicBool,
     // Pairing, route installation, disconnection and dispatch must not interleave.
-    session: Mutex<()>,
+    // A setup dialog may release only its own paused provider generation.
+    session: Mutex<Option<(Scope, u64, String)>>,
     // Queue and immediate intent creation normally run outside the radio
     // lock. Exclude both for the entire empty-outbox setup handshake.
     permission: RwLock<()>,
@@ -82,7 +83,7 @@ impl Service {
             history: RwLock::new(None),
             locked: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
-            session: Mutex::new(()),
+            session: Mutex::new(None),
             permission: RwLock::default(),
             pairing: Mutex::default(),
             discovery: Arc::default(),
@@ -477,9 +478,25 @@ impl Service {
             Method::PairNew { .. }
             | Method::PairInteractive { .. }
             | Method::ConfirmPair { .. } => Err(Error::Expired),
-            Method::ResumePermissionSetup { .. } => {
+            Method::ReleaseSetup { setup_id, .. } => {
+                let mut owner = self.session.lock().await;
+                let scope = registry.selected.ok_or(Error::NotFound)?;
+                let status = self.phone.status();
+                let released = owner.as_ref()
+                    == Some(&(scope, status.generation(), request_uuid(&setup_id)?))
+                    && status.scope == Some(scope)
+                    && !status.map
+                    && store.paused(scope).await.map_err(storage)?;
+                if released {
+                    *owner = None;
+                    self.phone.disconnect().await?;
+                }
+                Ok(json!({"revision":revision, "released":released}))
+            }
+            Method::ResumePermissionSetup { setup_id, .. } => {
+                let id = request_uuid(&setup_id)?;
                 let _setup = self.permission.try_write().map_err(|_| Error::Busy)?;
-                let _guard = self.session.try_lock().map_err(|_| Error::Busy)?;
+                let mut owner = self.session.try_lock().map_err(|_| Error::Busy)?;
                 let route = store
                     .connection_route()
                     .await
@@ -507,6 +524,7 @@ impl Service {
                 // Keep the persisted pause even on EOF, refusal or shutdown.
                 // This path never installs a link or releases queued work.
                 self.phone.permission_setup(&route).await?;
+                *owner = Some((route.scope, self.phone.status().generation(), id));
                 self.check(tag).await?;
                 Ok(json!({"revision": revision, "paused": true, "handshake": true}))
             }
@@ -712,7 +730,7 @@ impl Service {
 
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {
         let _admission = self.permission.try_read().map_err(|_| Error::Busy)?;
-        let _guard = self.session.lock().await;
+        let mut owner = self.session.lock().await;
         // The second validation route is synthetic and must always stay offline.
         if self.observed.is_some()
             && (locator.is_some() || store.registry().await.map_err(storage)?.routes.len() != 1)
@@ -734,6 +752,7 @@ impl Service {
             _ => return Err(Error::Invalid),
         };
         self.check(tag).await?;
+        *owner = None;
         let connected = if pair {
             let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
             *self.pairing.lock().await = Some(cancel);

@@ -19,14 +19,20 @@ type Decision = (String, tokio::sync::oneshot::Sender<bool>);
 async fn request(
     revision: i64,
     locator: String,
+    owner: uuid::Uuid,
     show: futures_channel::oneshot::Sender<Decision>,
 ) -> session::Result<()> {
     session::client()
         .await?
-        .pair_new(revision, locator, move |digits| async move {
-            let (answer, decision) = tokio::sync::oneshot::channel();
-            show.send((digits, answer)).is_ok() && decision.await.unwrap_or(false)
-        })
+        .pair_new(
+            revision,
+            locator,
+            owner.to_string(),
+            move |digits| async move {
+                let (answer, decision) = tokio::sync::oneshot::channel();
+                show.send((digits, answer)).is_ok() && decision.await.unwrap_or(false)
+            },
+        )
         .await
 }
 
@@ -36,6 +42,7 @@ impl Live {
         panel: &Box,
         confirm: &gtk::CheckButton,
         revision: i64,
+        owner: uuid::Uuid,
     ) {
         panel.append(&wrapped("Switch missing? With an empty outbox, try one message connection and immediately pause again. This won’t open your inbox, register notifications or send messages.", "body"));
         let setup = Button::with_label("Resume for permission setup");
@@ -58,14 +65,14 @@ impl Live {
                 {
                     button.set_sensitive(false);
                     ui.setup_attempt.set(Some(revision));
-                    ui.permission_setup(revision);
+                    ui.permission_setup(revision, owner);
                 }
             }
         ));
         panel.append(&setup);
     }
 
-    fn permission_setup(self: &Rc<Self>, revision: i64) {
+    fn permission_setup(self: &Rc<Self>, revision: i64, owner: uuid::Uuid) {
         let panel = self.panel("Permission setup");
         let dialog = self.dialog.borrow().clone().expect("setup dialog");
         panel.append(&wrapped(
@@ -95,7 +102,7 @@ impl Live {
                 tokio::select! {
                     biased;
                     _ = stopped => Err(Error::Offline),
-                    reply = session::call(Some(revision), Method::ResumePermissionSetup { revision }) => reply,
+                    reply = session::call(Some(revision), Method::ResumePermissionSetup { revision, setup_id: owner.to_string() }) => reply,
                 }
             },
             glib::clone!(
@@ -118,12 +125,19 @@ impl Live {
                     });
                     if !visible {
                         if current {
-                            ui.action(Some(revision), Method::Disconnect, "Ending phone setup…");
+                            ui.action(
+                                Some(revision),
+                                Method::ReleaseSetup {
+                                    revision,
+                                    setup_id: owner.to_string(),
+                                },
+                                "Ending phone setup…",
+                            );
                         }
                         return;
                     }
                     clear(&panel);
-                    ui.release_on_close(revision);
+                    ui.release_on_close(revision, owner);
                     let message = if complete {
                         "Connection closed. Messaging is paused. Check the switch again. If it’s still missing, stop here."
                     } else {
@@ -141,7 +155,7 @@ impl Live {
                                 ui,
                                 move || {
                                     if ui.current(revision) {
-                                        ui.permission_review(revision);
+                                        ui.permission_review(revision, owner);
                                     }
                                 }
                             ),
@@ -164,6 +178,7 @@ impl Live {
     }
 
     pub(super) fn pair(self: &Rc<Self>, revision: i64, locator: String, panel: &Box) {
+        let owner = uuid::Uuid::now_v7();
         let dialog = self.dialog.borrow().clone().expect("connecting dialog");
         let progress = wrapped(
             "Checking for an existing bond. Keep the phone discoverable and unlocked.",
@@ -299,7 +314,7 @@ impl Live {
                 tokio::select! {
                     biased;
                     _ = stopped => Err(Error::Offline),
-                    result = request(revision, locator, show) => result,
+                    result = request(revision, locator, owner, show) => result,
                 }
             },
             glib::clone!(
@@ -314,7 +329,7 @@ impl Live {
                         Ok(()) => {
                             if ui.current(revision) && !cancelled.get() {
                                 let panel = ui.panel("Allow message access");
-                                ui.release_on_close(revision);
+                                ui.release_on_close(revision, owner);
                                 #[cfg(debug_assertions)]
                                 {
                                     if panel.is_mapped() {
@@ -335,7 +350,7 @@ impl Live {
                                             if ui.current(revision) {
                                                 #[cfg(debug_assertions)]
                                                 milestone(b"review");
-                                                ui.permission_review(revision);
+                                                ui.permission_review(revision, owner);
                                             } else {
                                                 ui.close_dialog();
                                             }

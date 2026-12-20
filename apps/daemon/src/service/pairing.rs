@@ -29,13 +29,17 @@ impl Service {
         }
         let history = self.history.read().await;
         let (store, tag) = history.as_ref().ok_or(Error::Locked)?;
-        let _guard = self.session.try_lock().map_err(|_| Error::Busy)?;
+        let mut owner = self.session.try_lock().map_err(|_| Error::Busy)?;
         self.check(tag).await?;
         let registry = store.registry().await.map_err(storage)?;
         session.validate(&registry, &method)?;
-        let (revision, locator, new_only) = match method {
-            Method::PairNew { revision, locator } => (revision, locator, true),
-            Method::PairInteractive { revision, locator } => (revision, locator, false),
+        let (revision, locator, setup_id) = match method {
+            Method::PairNew {
+                revision,
+                locator,
+                setup_id,
+            } => (revision, locator, Some(request_uuid(&setup_id)?)),
+            Method::PairInteractive { revision, locator } => (revision, locator, None),
             _ => return Err(Error::Invalid),
         };
         let route = store
@@ -52,6 +56,8 @@ impl Service {
         // Persist the pause before any radio work. A crash or uncertain bond
         // must not make recovery release a previously authorized queue.
         store.set_paused(route.scope, true).await.map_err(storage)?;
+        let new_only = setup_id.is_some();
+        *owner = None;
         let (prompt, incoming) = oneshot::channel();
         let result = {
             let monitor = self.exchange(peer.stream, peer.policy, peer.id, revision, tag, incoming);
@@ -90,6 +96,7 @@ impl Service {
                 return Err(error);
             }
             Ok(tuxt_bluetooth::PairOutcome::PairedPaused) => {
+                *owner = setup_id.map(|id| (route.scope, self.phone.status().generation(), id));
                 return Ok(json!({"revision":revision,"paired_paused":true}));
             }
             Ok(tuxt_bluetooth::PairOutcome::Connected) if new_only => {

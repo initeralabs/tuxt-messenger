@@ -77,7 +77,11 @@ pub enum Method {
     #[serde(rename = "devices.pair_interactive")]
     PairInteractive { locator: String, revision: i64 },
     #[serde(rename = "devices.pair_new")]
-    PairNew { locator: String, revision: i64 },
+    PairNew {
+        locator: String,
+        revision: i64,
+        setup_id: String,
+    },
     #[serde(rename = "devices.confirm_pair")]
     ConfirmPair {
         revision: i64,
@@ -87,7 +91,9 @@ pub enum Method {
     #[serde(rename = "devices.pair")]
     Pair { locator: String },
     #[serde(rename = "devices.resume_permission_setup")]
-    ResumePermissionSetup { revision: i64 },
+    ResumePermissionSetup { revision: i64, setup_id: String },
+    #[serde(rename = "devices.release_setup")]
+    ReleaseSetup { revision: i64, setup_id: String },
     #[serde(rename = "devices.connect")]
     Connect,
     #[serde(rename = "devices.disconnect")]
@@ -663,10 +669,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         self,
         revision: i64,
         locator: String,
+        setup_id: String,
         decide: impl FnOnce(String) -> F,
     ) -> Result<(), Error> {
         match self
-            .pair_exchange(revision, Method::PairNew { revision, locator }, decide)
+            .pair_exchange(
+                revision,
+                Method::PairNew {
+                    revision,
+                    locator,
+                    setup_id,
+                },
+                decide,
+            )
             .await?
         {
             PairOutcome::PairedPaused => Ok(()),

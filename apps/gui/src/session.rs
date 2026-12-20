@@ -352,10 +352,20 @@ pub(crate) mod fixture {
                 }),
                 Method::Status => json!({"locked":false,"revision":rev,"sequence":0,"paused":true}),
                 Method::Devices if rev == 2 => json!({"revision":rev,"devices":[]}),
+                Method::ScanNext { revision: 3 } if rev == 3 => {
+                    step += 1;
+                    if step <= 2 {
+                        json!({"revision":rev,"finished":false,"devices":[
+                            {"name":"Test","locator":"Fixture","paired":step == 2,"device_id":ID}
+                        ]})
+                    } else {
+                        json!({"revision":rev,"finished":true})
+                    }
+                }
                 Method::ScanNext { revision: 2 } if rev == 2 => {
                     step += 1;
                     if step == 1 {
-                        json!({"revision":rev,"finished":false,"devices":[{"name":"Early","locator":"Fixture","paired":false}]})
+                        json!({"revision":rev,"finished":false,"devices":[{"name":"Early","locator":"Fixture","paired":true}]})
                     } else if step == 2 {
                         let round = SCAN_WAITING.fetch_add(1, SeqCst);
                         SCAN_GATE.notified().await;
@@ -382,11 +392,11 @@ pub(crate) mod fixture {
                     REVISION.store(3, SeqCst);
                     json!({"revision":3,"device_id":ID})
                 }
-                Method::Disconnect if rev == 3 => {
+                Method::ReleaseSetup { revision: 3, .. } if rev == 3 => {
                     SETUP_RELEASES.fetch_add(1, SeqCst);
                     json!({"connected":false})
                 }
-                Method::ResumePermissionSetup { revision: 3 } if rev == 3 => {
+                Method::ResumePermissionSetup { revision: 3, .. } if rev == 3 => {
                     match SETUP_HANDSHAKES.fetch_add(1, SeqCst) {
                         0 => json!({"revision":3, "handshake":true, "paused":true}),
                         1 => return,
@@ -404,6 +414,7 @@ pub(crate) mod fixture {
                     json!({"revision":3,"sequence":0,"truncated":false,"rows":[]})
                 }
                 Method::PairNew {
+                    setup_id: _,
                     locator,
                     revision: 3,
                 } if rev == 3 && locator == "Fixture" => {

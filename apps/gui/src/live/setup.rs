@@ -426,7 +426,7 @@ impl Live {
         );
     }
 
-    fn phones(self: &Rc<Self>) {
+    pub(super) fn phones(self: &Rc<Self>) {
         if !self.ready_to_switch() {
             return;
         }
@@ -555,7 +555,7 @@ impl Live {
                     #[weak] toggle,
                     #[strong] control,
                     async move {
-                        let mut buttons = std::collections::HashMap::<String, Button>::new();
+                        let mut buttons = std::collections::HashMap::<String, (Button, Rc<RefCell<Value>>)>::new();
                         let mut incomplete = false;
                         let message = loop {
                             let response = tokio::select! {
@@ -575,12 +575,14 @@ impl Live {
                                         let Some(locator) = device["locator"].as_str() else { continue };
                                         let Some(paired) = device["paired"].as_bool() else { continue };
                                         let title = candidate_title(device, locator, paired, true);
-                                        if let Some(existing) = buttons.get(locator) {
+                                        if let Some((existing, current)) = buttons.get(locator) {
+                                            current.replace(device.clone());
                                             existing.set_label(&title);
                                         } else if buttons.len() < 256 {
-                                            let b = ui.candidate(rev, device, locator.to_owned(), &title);
+                                            let current = Rc::new(RefCell::new(device.clone()));
+                                            let b = ui.candidate(rev, current.clone(), locator.to_owned(), &title);
                                             rows.append(&b);
-                                            buttons.insert(locator.to_owned(), b);
+                                            buttons.insert(locator.to_owned(), (b, current));
                                         }
                                     }
                                 }
@@ -606,12 +608,10 @@ impl Live {
     fn candidate(
         self: &Rc<Self>,
         revision: i64,
-        device: &Value,
+        device: Rc<RefCell<Value>>,
         locator: String,
         title: &str,
     ) -> Button {
-        let paired = device["paired"] == true;
-        let saved = device["device_id"].as_str().map(str::to_owned);
         let b = button(
             title,
             glib::clone!(
@@ -621,9 +621,14 @@ impl Live {
                     if !ui.current(revision) {
                         return;
                     }
+                    // Read the same snapshot that supplied the current row label.
+                    let device = device.borrow();
+                    let Some(paired) = device["paired"].as_bool() else {
+                        return;
+                    };
+                    let saved = device["device_id"].as_str();
                     if saved.is_some()
-                        && ui.data.borrow().as_ref().and_then(Snapshot::selected)
-                            == saved.as_deref()
+                        && ui.data.borrow().as_ref().and_then(Snapshot::selected) == saved
                     {
                         ui.review((!paired).then(|| locator.clone()), 100);
                     } else {
@@ -684,7 +689,7 @@ impl Live {
                         {
                             results.append(&ui.candidate(
                                 revision,
-                                device,
+                                Rc::new(RefCell::new(device.clone())),
                                 locator.to_owned(),
                                 &candidate_title(device, locator, true, false),
                             ));
@@ -738,7 +743,7 @@ impl Live {
                             ui.reset();
                             ui.tell("Phone selected. Review before connecting.");
                             ui.refresh();
-                            ui.review_revision(rev, (!paired).then_some(locator), 100, false);
+                            ui.review_revision(rev, (!paired).then_some(locator), 100, None);
                         }
                         Err(e) => {
                             ui.tell(session::explain(e));
@@ -752,7 +757,7 @@ impl Live {
 
     // A user closing either permission step ends the temporary SDP link.
     // Navigation takes the dialog out of self.dialog before closing it.
-    pub(super) fn release_on_close(self: &Rc<Self>, revision: i64) {
+    pub(super) fn release_on_close(self: &Rc<Self>, revision: i64, owner: uuid::Uuid) {
         if let Some(dialog) = self.dialog.borrow().as_ref() {
             dialog.connect_close_request(glib::clone!(
                 #[weak(rename_to=ui)]
@@ -762,7 +767,14 @@ impl Live {
                 move |window| {
                     if ui.current(revision) && ui.dialog.borrow().as_ref() == Some(window) {
                         ui.dialog.take();
-                        ui.action(Some(revision), Method::Disconnect, "Ending phone setup…");
+                        ui.action(
+                            Some(revision),
+                            Method::ReleaseSetup {
+                                revision,
+                                setup_id: owner.to_string(),
+                            },
+                            "Ending phone setup…",
+                        );
                     }
                     glib::Propagation::Proceed
                 }
@@ -770,8 +782,8 @@ impl Live {
         }
     }
 
-    pub(super) fn permission_review(self: &Rc<Self>, revision: i64) {
-        self.review_revision(revision, None, 100, true);
+    pub(super) fn permission_review(self: &Rc<Self>, revision: i64, owner: uuid::Uuid) {
+        self.review_revision(revision, None, 100, Some(owner));
     }
 
     pub(super) fn outbox(self: &Rc<Self>) {
@@ -779,7 +791,7 @@ impl Live {
     }
     fn review(self: &Rc<Self>, locator: Option<String>, limit: usize) {
         if let Some(rev) = self.revision() {
-            self.review_revision(rev, locator, limit, false);
+            self.review_revision(rev, locator, limit, None);
         }
     }
     fn review_revision(
@@ -787,11 +799,11 @@ impl Live {
         revision: i64,
         locator: Option<String>,
         limit: usize,
-        permission: bool,
+        permission: Option<uuid::Uuid>,
     ) {
         let panel = self.panel("Outbox and connection");
-        if permission {
-            self.release_on_close(revision);
+        if let Some(owner) = permission {
+            self.release_on_close(revision, owner);
         }
         if locator.is_none() {
             panel.append(&wrapped(super::pairing::ACCESS_STEPS, "body"));
@@ -912,7 +924,12 @@ impl Live {
                                 && ui.setup_attempt.get() != Some(revision)
                                 && paused
                             {
-                                ui.setup_option(&panel, &confirm, revision);
+                                ui.setup_option(
+                                    &panel,
+                                    &confirm,
+                                    revision,
+                                    permission.unwrap_or_else(uuid::Uuid::now_v7),
+                                );
                             }
                         }
                     }
