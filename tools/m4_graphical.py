@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import secrets
 import subprocess
 import sys
@@ -151,7 +152,6 @@ def check(root):
                         time.sleep(.2)
                     else:
                         raise TimeoutError
-    print("headless_wayland_draft=pass", flush=True)
 
 
 def main():
@@ -162,6 +162,10 @@ def main():
     os.environ["DBUS_SYSTEM_BUS_ADDRESS"] = "unix:path=/run/tuxt-m4-no-system-bus"
     with tempfile.TemporaryDirectory(dir="/tmp") as d:
         {"seed": seed, "check": check}[sys.argv[1]](Path(d))
+    if sys.argv[1] == "check":
+        nonce, = re.findall(r"^# tuxt-run ([0-9a-f]{48})$", Path("/etc/pam.d/login").read_text(), re.M)
+        (home / f".m4-complete-{nonce}").touch(exist_ok=False)
+        print("headless_wayland_draft=pass", flush=True)
 
 
 if __name__ == "__main__":

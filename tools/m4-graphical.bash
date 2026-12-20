@@ -40,9 +40,9 @@ os.replace(sys.argv[1]+".new", sys.argv[1])' "$home/${file##*/}" < "$file"
             [[ -f /etc/pam.d/omarchy-login && -f /etc/pam.d/login ]] || exit 2
             sudo -H -u "$name" test -f "$home/.bash_profile"
             sudo -H -u "$name" /usr/bin/python3 -I -B - --graphical-preflight < tools/m4_login.py
-            exec sudo systemd-run --quiet --pty --wait --collect -p LimitCORE=0 \
-                -p BindReadOnlyPaths=/etc/pam.d/omarchy-login:/etc/pam.d/login \
-                /usr/bin/login "$name" ;;
+            source tools/m4-login-session.bash
+            m4_login_session
+            exit 0 ;;
         *) exit 2 ;;
     esac
 fi

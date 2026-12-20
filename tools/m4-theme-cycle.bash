@@ -20,6 +20,7 @@ case $1 in
             readlink -f "$c/background" > "$state/theme-backgrounds/$(cat "$c/previous")"
             echo "$3" > "$c/previous"
             ln -sfn "$stock/$3" "$c/theme"
+            if [[ ${TUXT_FIXTURE_FAIL_AFTER_SWAP:-} == 1 ]]; then return 7; fi
         }
         echo tokyo-night > "$state/current/previous"
         echo tokyo-night > "$state/current/theme.name"
@@ -58,15 +59,18 @@ link_image() {
 }
 apply_theme() {
     OMARCHY_THEME_SKIP_BACKGROUND=1 OMARCHY_THEME_WAIT=1 OMARCHY_THEME_SYNC_FROM=local \
-        omarchy theme set "$1" </dev/null > "$save/log" 2>&1 || return 1
+        omarchy theme set "$1" </dev/null > "$save/log" 2>&1 || return $?
     if grep -q 'Theme retint failed' "$save/log"; then echo retint=warning; fi
     [[ $(<"$c/theme.name") == "$1" ]] && cmp -s "$c/theme/colors.toml" "$stock/$1/colors.toml" && cmp -s "$bg" "$image"
 }
 restore() {
+    local status=$? restore_error=0
     trap - EXIT
     # Leave a concurrent user selection alone.
     [[ $(readlink "$bg") == "$image" ]] || exit 3
-    if [[ $(<"$c/theme.name") == lupine ]]; then apply_theme tokyo-night || exit 3; fi
+    # The theme may already have been restored before a later retint failed.
+    # Recheck ownership and image contents independently of the command status.
+    if [[ $(<"$c/theme.name") == lupine ]]; then apply_theme tokyo-night || restore_error=$?; fi
     [[ $(<"$c/theme.name") == tokyo-night && $(readlink "$bg") == "$image" ]] || exit 3
     ln -s "$original" "$c/.tuxt-check-$$"
     if ! cmp -s "$c/.tuxt-check-$$" "$image"; then unlink "$c/.tuxt-check-$$"; exit 3; fi
@@ -79,10 +83,12 @@ restore() {
     rm -rf -- "$save"
     if [[ $1 == --rehearse ]]; then
         [[ $(readlink "$bg") == "$original" && $(<"$state/theme-backgrounds/tokyo-night") == remembered ]]
-        [[ ! -e $state/theme-backgrounds/lupine ]]
+        [[ ! -e $state/theme-backgrounds/lupine && ! -e $save ]]
         rm -rf -- "$state"
     fi
     echo theme=tokyo-night wallpaper=restored
+    if ((status != 0)); then exit "$status"; fi
+    exit "$restore_error"
 }
 trap 'restore "$1"' EXIT
 trap 'exit 1' INT TERM HUP

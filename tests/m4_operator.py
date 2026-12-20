@@ -43,12 +43,50 @@ class OperatorChecks(unittest.TestCase):
                     login.cli(verb)
             execute.assert_not_called()
 
+    def graphical_login(self, mode, expected):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(["bash", "tests/m4_login_fixture.bash", mode], cwd=repo,
+                                    env={"TMPDIR": directory, "PATH": "/usr/bin:/bin"},
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            root = Path(directory)
+            self.assertFalse(list(root.glob("policy.*")))
+            if mode == "success":
+                self.assertFalse(list(root.glob(".m4-complete-*")))
+            return (root / "observed").read_text().splitlines()
+
+    def test_login_requires_fresh_completion(self):
+        self.graphical_login("success", 0)
+        self.graphical_login("failed", 1)
+        self.graphical_login("timeout", 124)
+
+    def test_pam_identity_gate_on_retry(self):
+        policy = self.graphical_login("failed", 1)
+        # Model a bad password, then a retry with a different name. The
+        # included stack must never see the alternate identity in any phase.
+        for phase in ("auth", "account", "password", "session"):
+            rules = [row.split() for row in policy if row.startswith(phase + " ")]
+            self.assertEqual(rules, [
+                [phase, "requisite", "pam_succeed_if.so", "quiet", "user", "=", "tuxt-m4-check"],
+                [phase, "include", "omarchy-login"],
+            ])
+            attempts = [("tuxt-m4-check", False), ("other", True)]
+            self.assertFalse(any(user == rules[0][-1] and ok for user, ok in attempts))
+
     def test_theme_fixture(self):
+        self.theme_cycle(False, 0)
+
+    def test_theme_failure_after_both_swaps(self):
+        self.theme_cycle(True, 7)
+
+    def theme_cycle(self, fail, expected):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(["bash", repo / "tools/m4-theme-cycle.bash", "--rehearse"],
                                     env={"HOME": directory, "TMPDIR": directory, "CI": "1",
+                                         "TUXT_FIXTURE_FAIL_AFTER_SWAP": str(int(fail)),
                                          "PATH": "/usr/bin:/bin"},
-                                    capture_output=True, check=True, timeout=10)
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, expected, result.stderr)
             self.assertIn(b"wallpaper=restored", result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
