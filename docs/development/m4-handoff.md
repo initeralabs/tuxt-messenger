@@ -26,12 +26,12 @@ candidate on the remote. Revalidate if shipping another revision.
    private speech, keyboard traversal, refusal, timeout, cancellation,
    agent cleanup and default agent continuity independently. Stop on loss
    or denial. Reuse only a verified bond with new authorization.
-2. **Installed integration.** Earlier receipt and activation passed separately.
-   The roadmap calls the combined experience a follow-up. This acceptance
-   pass still requires [one installed check](desktop.md#combined-installed-check).
-   Obtain approval for installation and the service session. Check a booted
-   manager's package hook and startup. Obtain separate permission before
-   arranging one inbound message. No outbound retest is needed.
+2. **Installed integration.** [Ordinary installed reception](../research/hardware.md#m4-ordinary-installed-reception)
+   passed after the approved backup and migration. One authorized direct
+   item was stored after GUI exit and found offline. The session ended
+   paused with an empty outbox. Keep the packages, encrypted backup and
+   existing keyring intact. No repeat is authorized. See the
+   [installed procedure](desktop.md#installed-operator-procedure).
 3. **Recommended follow-ups.** After authorization, check wake with selection
    and draft intact, automatic sync without duplicates, then manual pause
    across wake with zero dispatch. Check launcher, automatic keyring access
@@ -79,7 +79,7 @@ candidate on the remote. Revalidate if shipping another revision.
   initially required Refresh. The updated GUI automatically recovered
   in a headless systemd check and the [installed retest](../research/hardware.md#installed-automatic-recovery-retest).
   The operator saved a second edit without Refresh and removed all three
-  packages. The ordinary login service with a live phone remains untested.
+  packages. The later ordinary service run is recorded above.
 - [Message sharing](../research/hardware.md#m4-message-sharing) was restored.
   A fresh attempt with sharing off reported a handshake denial and a
   fresh scan after restoration passed. A timed follow-up during an active
@@ -128,5 +128,4 @@ passed using Omarchy's PAM policy and installed packages. The keyring and
 history opened automatically and GTK displayed the saved synthetic draft.
 The preparation probe now waits for the keyring's bus name before its
 first collection query. The temporary user, home and packages were removed.
-The visible greeter, passwordless sign-in and ordinary service operation
-with a live phone remain separate checks.
+The visible greeter and passwordless sign-in remain separate checks.

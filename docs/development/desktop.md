@@ -92,3 +92,48 @@ item and no duplicates. Reopen after the action expires to check for stale
 routing. Pause, search offline, check the empty outbox and verify notification
 history stayed private. Stop on ambiguity. Record aggregate counts only.
 Never repeat the message to compensate for an expired action.
+
+### Installed operator procedure
+
+For the [candidate run](../research/hardware.md#m4-ordinary-installed-reception)
+the monitor used the ordinary service. Normal client permissions and
+recovery remain active. Keep other clients closed and never compose during
+this check. A connection can expose phone messages to local encrypted
+history. Use a private desktop and a verified empty outbox.
+
+1. Rehearse the installed preflight, backup, status and receive scripts with
+   `--rehearse`. Verify the candidate with
+   `bash tools/m4-install-candidate.bash --verify`. The hashes identify
+   only the exact local archives. No physical step belongs in CI.
+2. With fresh authorization, while stopped, use
+   `bash tools/m4-installed-preflight.bash --offline-review` for existing
+   history. The helper checks all outbox states using read-only SQLCipher
+   and the existing unlocked desktop key. It never migrates the store.
+   Stop if the selection could resume, the mode is unsafe, the review is
+   inconclusive or work is outstanding. For multiple cached phones use
+   `bash tools/m4-receive.bash --verified-check-only` and verify locally.
+3. Only with approval for installation use the candidate installer with
+   `--install` in a private terminal. Obtain migration and backup approval
+   before starting a service with older data. The one-time
+   `bash tools/m4-backup-history.bash --backup` copies the closed encrypted
+   database alongside the data directory under `tuxt-before-e170e9a`.
+   Keep the original keyring. Never overwrite a backup or restore it
+   over newer history. Check the installed unit and files, backup match
+   and offline review again before starting the service.
+4. Use `bash tools/m4-installed-status.bash --check` after startup.
+   For a separately approved session, run
+   `bash tools/m4-installed-receive.bash --live` once. Verify the phone in
+   the masked prompt. This saves or reuses the verified selection and
+   checks the outbox before connecting. Confirm Private previews and
+   close Classic within 150 seconds. Only after background readiness
+   and explicit incoming approval arrange one direct message within
+   five minutes. Click the alert promptly and leave Classic open.
+5. The monitor checks the sequence and latest page after 22 seconds,
+   then requests pause and checks the outbox. It cannot see the notification
+   or confirm which thread was shown. Independently verify status, alert
+   count, activation, offline search and privacy. If interrupted or a
+   closeout fails, inspect status and ensure pause before leaving.
+   With profiles paused, `bash tools/m4-installed-status.bash --offline-search`
+   checks the latest direct item using a private sender lookup. The runner
+   and status tools are recorded in `06ed917`. Do not reconnect or repeat
+   a message on a failed check.

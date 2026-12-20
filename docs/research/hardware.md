@@ -7,11 +7,10 @@
 ## M4 evidence scope
 
 The [permission guidance candidate](../development/m4.md#classic-candidate-verification)
-has synthetic evidence only. The earlier first pairing reached a bond at
+now has [ordinary installed reception evidence](#m4-ordinary-installed-reception). The earlier first pairing reached a bond at
 87 seconds and refusal at 88 seconds. Its separate successful profile check
 used the existing bond. Neither measures a first launch to composer.
-Preserve both working bonds. No unpaired fixture or live session was
-authorized for this candidate.
+Preserve both working bonds. No unpaired fixture was authorized for this candidate.
 
 The following observations cover development builds on one existing
 bond. The final review added daemon-side approval checks for the exact
@@ -207,6 +206,36 @@ device remained paused with an empty outbox. Temporary cleanup passed.
 After removal, no Tuxt package, running process or test unit remained.
 Bluetooth was blocked. The normal login service and personal history
 were outside this test.
+
+## M4 ordinary installed reception
+
+On 2026-12-19 PST, an authorized existing-bond check used the ordinary
+Omarchy login, user manager, desktop bus and all three Arch 0.1.0-4
+packages built from `e170e9aa46ab77dcdc94b242ec76e544eddb3a17`.
+The installed executables, unit, launcher and activation file matched the
+verified archives. The manager saw the packaged unit without requiring
+a manual reload. The encrypted pre-migration backup matched before startup.
+An offline review found no outstanding work and Private previews. The
+service opened the older store, migrated it and kept the route paused.
+
+Multiple cached candidates required private verification. BlueZ resolved
+the chosen bond. One explicit connection passed secure MAP, MNS and a
+completed scan. The operator confirmed the selected phone and Private mode,
+then closed Classic. With the service still running, one separately
+authorized inbound direct message advanced the store sequence exactly
+once. The latest page contained one new direct item after 22 seconds.
+
+The GUI was closed at the 22-second sample. This alone cannot distinguish
+a missed action from opening and closing the conversation. Alert count,
+click routing, stale activation and desktop history privacy await operator
+confirmation. Do not repeat the incoming message.
+
+The runner paused the route and checked the empty outbox. An independent
+status check confirmed the disconnected profiles, unlocked history,
+no contact refresh and no service restart. Login startup remained disabled.
+The installed CLI found the latest direct item exactly once by private
+sender search with both profiles offline. No send, queue entry, pairing
+or retry was performed.
 
 ## M4 installed notification routing
 
