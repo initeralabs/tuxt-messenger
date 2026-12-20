@@ -55,6 +55,18 @@ The [GTK4 application](development/m4.md) uses the shared SDK for onboarding, co
 
 **Exit when** a new user can pair and text without a terminal, returning users can open cached history offline, and the daemon keeps receiving after GUI exit. Test the two-minute onboarding target, keyboard-only use, narrow tiles and live light/dark Omarchy changes without losing drafts, selection or scroll position.
 
+### Desktop experience to revisit
+
+First-time onboarding remains an open M4 acceptance check. The other four items are follow-up questions about [daily use](product/specification.md#a-day-with-tuxt).
+
+| Experience | Evidence so far | What to revisit |
+| --- | --- | --- |
+| First-time pairing | [Existing pairing](research/hardware.md#m4-classic-receive-only-check) worked. | When an unpaired test phone is available, time first launch through the first text, including permission prompts, against the two-minute target. Check cancellation separately. Preserve the working bond and obtain fresh authorization before sending. |
+| Background reception | [Live receipt after GUI exit](research/hardware.md#m4-background-receipt-and-offline-search) and [installed notification routing](research/hardware.md#m4-installed-notification-routing) passed separately. | With the installed service running and the GUI closed, check that one incoming text is stored once, produces one eligible alert and opens the correct conversation when clicked. |
+| Suspend and resume | [M3 recovered after wake](research/hardware.md#m3-linux-suspend-and-resume). | Check that a laptop resumes syncing without duplicates, keeps drafts intact and respects a manual pause. |
+| Visible graphical login | [Headless password logins](development/m4.md#headless-graphical-password-login) reopened the saved draft twice. | Verify that a user signing in through the visible Omarchy greeter can open cached conversations from the launcher without an extra prompt when the keyring is unlocked. |
+| Passwordless startup | The headless checks used a password and an existing login keyring. | Check what happens when automatic login leaves the keyring locked. Keep history private and make the explicit unlock step clear. |
+
 ## M5 · Complete the Arch release
 
 Build the Ratatui client on the same SDK. Package `tuxt-tui` and the `tuxt-messenger` metapackage. Test each frontend installation independently and together on a clean Arch user account. Document build, installation, rollback, recovery and known device limitations against the actual release.

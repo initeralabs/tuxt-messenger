@@ -469,8 +469,8 @@ async fn operator_gui_routing() {
             .await
             .unwrap(),
     };
-    let action = Action {
-        isolated_activation: Some(isolated),
+    let make_action = || Action {
+        isolated_activation: Some(isolated.clone()),
         state: service.desktop.state.clone(),
         revision,
         id: MessageId(Uuid::parse_str(id).unwrap()),
@@ -487,23 +487,30 @@ async fn operator_gui_routing() {
     } else {
         desktop.clone()
     };
-    notify(&bus, "private", Some(action), async {
-        panic!("preview requested")
-    })
-    .await
-    .unwrap();
-    if fixture {
-        assert!(alerts.try_recv().unwrap() == PRIVATE);
-        desktop
-            .emit_signal(
-                None::<&str>,
-                "/org/freedesktop/Notifications",
-                "org.freedesktop.Notifications",
-                "ActionInvoked",
-                &(1u32, "default"),
-            )
-            .await
-            .unwrap();
+    let privacy = std::env::var("TUXT_ROUTING_PRIVACY").unwrap_or_default();
+    if privacy.is_empty() {
+        notify(&bus, "private", Some(make_action()), async {
+            panic!("preview requested")
+        })
+        .await
+        .unwrap();
+        if fixture {
+            assert!(alerts.try_recv().unwrap() == PRIVATE);
+            desktop
+                .emit_signal(
+                    None::<&str>,
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "ActionInvoked",
+                    &(1u32, "default"),
+                )
+                .await
+                .unwrap();
+        }
+    } else {
+        // Start the installed client before the lock, without a desktop click.
+        assert!(matches!(privacy.as_str(), "locked" | "history"));
+        make_action().activate(&isolated).await;
     }
     // Activation alone is insufficient. Require the authenticated GTK
     // client to report the intended direct thread visible and active.
@@ -524,6 +531,49 @@ async fn operator_gui_routing() {
     })
     .await
     .unwrap();
+    if !privacy.is_empty() {
+        let locked = privacy == "locked";
+        if fixture {
+            desktop
+                .object_server()
+                .at(
+                    "/org/freedesktop/ScreenSaver",
+                    ScreenSaver(Arc::new(AtomicBool::new(locked))),
+                )
+                .await
+                .unwrap();
+            desktop
+                .request_name("org.freedesktop.ScreenSaver")
+                .await
+                .unwrap();
+        } else {
+            let root = Path::new(&root);
+            fs::write(root.join("ready"), []).unwrap();
+            timeout(Duration::from_secs(150), async {
+                while !root.join("submit").exists() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        if locked {
+            assert!(!unlocked(&bus).await, "unsafe lock indication");
+        }
+        notify(
+            &bus,
+            if locked { "full" } else { "private" },
+            Some(make_action()),
+            async { panic!("unexpected preview load") },
+        )
+        .await
+        .unwrap();
+        if fixture {
+            assert!(alerts.try_recv().unwrap() == PRIVATE);
+        } else {
+            fs::write(Path::new(&root).join("submitted"), []).unwrap();
+        }
+    }
     if !fixture {
         tokio::time::sleep(Duration::from_secs(12)).await;
     }
