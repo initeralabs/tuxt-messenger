@@ -42,11 +42,15 @@ def empty(page,rev):
     return page["revision"]==rev and page["truncated"] is False and page["rows"]==[]
 
 def verify(rev,paused):
-    s=cli("status")
+    s=checked(cli("status"),rev,paused)
+    require(s["permission_required"] is False)
+    return s
+
+def checked(s,rev,paused):
     require(s["revision"]==rev and s["configured"] is True and s["paused"] is paused)
-    require(all(s[k] is False for k in ("locked","pbap","ancs","permission_required")))
+    require(all(s[k] is False for k in ("locked","pbap","ancs")))
     if paused:
-        require(not s["map"] and not s["mns"])
+        require(s["map"] is False and s["mns"] is False)
     else:
         require(s["map"] and s["paired"])
     return s
@@ -144,17 +148,24 @@ def run():
     stage="link"
     require(cached_locator(True,expected=locator,allow_unresolved=True)==locator)
     stage="connection"
+    receive(cli,monitor,rev)
+
+def receive(call,observe,rev):
+    scope=("--revision",str(rev))
     try:
-        require(cli("connect")["connected"] is True)
-        monitor(rev)
+        require(call("connect",*scope)["connected"] is True)
+        observe(rev)
     finally:
-        s=cli("status")
-        require(s["revision"]==rev)
-        if denial:=access_denial(s):
-            print("denial="+denial)
-        require(cli("pause")["connected"] is False)
-        verify(rev,True) if not s["permission_required"] else require(cli("status")["paused"] is True)
-        require(empty(cli("outbox","--revision",str(rev)),rev))
+        # Disconnect preserves the denial stage. Never gate pause on status.
+        try:
+            require(call("pause",*scope)["connected"] is False)
+            s=checked(call("status"),rev,True)
+            if denial:=access_denial(s):
+                print("denial="+denial)
+            require(empty(call("outbox",*scope),rev))
+        except Exception:
+            print("closeout=unconfirmed")
+            raise
         print("closeout=paused_empty")
 
 def rehearse():
@@ -175,11 +186,29 @@ def rehearse():
     samples=iter([False,True,False])
     require(observe_launch(lambda:next(samples),lambda _:None))
     require(not observe_launch(lambda:False,lambda _:None))
+    from contextlib import redirect_stdout
+    import io
+    calls=[]
+    def timeout(cmd,*args):
+        calls.append((cmd,*args))
+        if cmd=="status":
+            raise TimeoutError
+        return {"connected":cmd=="connect"}
+    try:
+        with redirect_stdout(io.StringIO()):
+            receive(timeout,lambda _:None,1)
+    except TimeoutError:
+        require(calls==[("connect","--revision","1"),("pause","--revision","1"),("status",)])
+    else:
+        raise RuntimeError
     print("synthetic_installed=pass")
-try:
-    require(restricted() and swap_disabled())
-    run() if live else rehearse()
-except Exception:
-    print("incomplete="+stage)
-    sys.exit(1)
+
+
+if __name__=="__main__":
+    try:
+        require(restricted() and swap_disabled())
+        run() if live else rehearse()
+    except Exception:
+        print("incomplete="+stage)
+        sys.exit(1)
 PY

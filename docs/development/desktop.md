@@ -164,13 +164,18 @@ history. Use a private desktop and a verified empty outbox.
    For a separately approved session, run
    `bash tools/m4-installed-receive.bash --live` once. Verify the phone in
    the masked prompt. This saves or reuses the verified selection and
-   checks the outbox before connecting. Confirm Private previews and
+   checks the outbox before connecting. Use a candidate CLI supporting
+   `--revision` on both connect and pause. Each command checks the selection
+   on its own pinned daemon session. Confirm Private previews and
    close Classic within 150 seconds. Only after background readiness
    and explicit incoming approval arrange one direct message within
    five minutes. Click the alert promptly and leave Classic open.
 5. After a change the monitor samples for a GUI launch during the next
    22 seconds. It checks the sequence and latest page,
-   then requests pause and checks the outbox. It cannot see the notification
+   then requests pause once before reading status and checking the outbox,
+   even if connection or monitoring failed. A changed selection blocks the
+   scoped pause. On `closeout=unconfirmed`, do not reconnect or assume the
+   service is paused. It cannot see the notification
    or confirm which thread was shown. Independently verify status, alert
    count, activation, offline search and privacy. If interrupted or a
    closeout fails, inspect status and ensure pause before leaving.
