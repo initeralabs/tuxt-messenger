@@ -2,6 +2,8 @@
 
 //! Single phone, one MAP actor, independently acknowledged notifications.
 #![forbid(unsafe_code)]
+mod agent;
+pub use agent::{Confirmation, Prompt};
 mod discovery;
 pub use discovery::{Candidate, candidates};
 mod inbox;
@@ -180,7 +182,7 @@ enum ConnectMode {
 }
 
 enum Command {
-    Connect(String, Scope, ConnectMode, Reply<()>),
+    Connect(String, Scope, ConnectMode, Option<Prompt>, Reply<()>),
     Sync(Reply<()>),
     Contacts(bool, Reply<Vec<(String, String)>>),
     Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
@@ -218,12 +220,17 @@ impl Provider {
         } else {
             ConnectMode::Explicit
         };
-        self.request(|tx| Command::Connect(locator, scope, mode, tx))
+        self.request(|tx| Command::Connect(locator, scope, mode, None, tx))
+            .await
+    }
+
+    pub async fn interactive(&self, locator: String, scope: Scope, prompt: Prompt) -> Result<()> {
+        self.request(|tx| Command::Connect(locator, scope, ConnectMode::Pair, Some(prompt), tx))
             .await
     }
 
     pub async fn recover(&self, locator: String, scope: Scope) -> Result<()> {
-        self.request(|tx| Command::Connect(locator, scope, ConnectMode::Recovery, tx))
+        self.request(|tx| Command::Connect(locator, scope, ConnectMode::Recovery, None, tx))
             .await
     }
 
@@ -398,7 +405,7 @@ async fn run(
         match work {
             Work::Command(command) => match command {
                 None => break,
-                Some(Command::Connect(locator, scope, mode, mut tx)) => {
+                Some(Command::Connect(locator, scope, mode, prompt, mut tx)) => {
                     // A listing may have been refused while recovery was queued.
                     // Only an explicit action can clear the same route's denial.
                     if mode == ConnectMode::Recovery && updates.borrow().denied_for(scope) {
@@ -412,7 +419,7 @@ async fn run(
                     let opening = transport::connect(
                         locator,
                         scope,
-                        mode,
+                        (mode, prompt),
                         generation,
                         callbacks.clone(),
                         updates.clone(),

@@ -105,8 +105,17 @@ GUI-only SDK additions to v2 require a matching daemon build.
 - `drafts.list` takes the selection revision and returns up to 100 active
   recipients plus a truncation flag. Fetch each draft by revision before
   editing. Deleted drafts retain their revision but disappear from this list.
+- `Client::pair_interactive` consumes one v2 connection. The GUI sends
+  `devices.pair_interactive` with locator and revision. Reuse returns
+  connected and revision directly. A private prompt returns revision,
+  one-use challenge and six ASCII digits as a code string. Only the next
+  RPC on that socket can answer with `devices.confirm_pair`, a fresh RPC
+  ID, matching revision and challenge, and an explicit approve boolean.
+  The code stays out of the answer. A negative answer or socket closure
+  cancels. Prompts expire after at most 30 seconds. The final success
+  contains connected and revision. Never replay a lost response.
 - `devices.discover` takes a scan flag. `devices.cancel_pair` takes the
-  current selection revision on a separate socket. Neither grants consent
+  current selection revision on a separate socket for legacy CLI pairing. Neither grants consent
   to connect or submit.
 
 

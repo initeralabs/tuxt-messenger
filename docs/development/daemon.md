@@ -42,7 +42,17 @@ resume the queue. Connect and background recovery only reuse a bond.
 Do not attach a replacement phone to an old route based on a matching
 locator. Check the selected phone and queue before any resume.
 
-A second v2 socket can request cancellation of an in-progress explicit
+The GUI uses a dedicated v2 admin connection for [interactive pairing](cli.md).
+Only the saved, selected locator at the reviewed revision is eligible.
+The daemon serializes the opening with dispatch, holds the selection
+stable and persists a pause before requesting the provider. It checks
+the vault and peer again before revealing a challenge, approving it and
+resuming. Shutdown, lost ownership and failed comparison leave the route
+paused. A completed connection can win a race with late cancellation.
+Check both connection and bond state after interruption. No prompt is
+stored or broadcast. Validation modes and integrations have no access.
+
+For the legacy CLI flow a second v2 socket can cancel an explicit
 Pair at its current selection revision. The daemon discards the opening
 attempt and pauses the saved route when cancellation wins. Dropping an
 active BlueZ pairing request asks BlueZ to cancel. A completed bond

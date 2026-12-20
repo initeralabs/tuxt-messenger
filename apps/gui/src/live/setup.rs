@@ -459,7 +459,7 @@ impl Live {
             b.set_sensitive(!selected);
             panel.append(&b);
         }
-        panel.append(&wrapped("Keep the phone discoverable. Confirm matching codes using your desktop pairing agent. Enable message notifications on the phone.","body"));
+        panel.append(&wrapped("Keep the phone discoverable. Compare the code in Tuxt with your phone. Cancel if they differ. Enable message notifications on the phone.","body"));
         for (title, scan) in [("Show paired phones", false), ("Scan nearby", true)] {
             panel.append(&button(
                 title,
@@ -695,7 +695,7 @@ impl Live {
         );
     }
 
-    fn connect(self: &Rc<Self>, revision: i64, locator: Option<String>) {
+    pub(super) fn connect(self: &Rc<Self>, revision: i64, locator: Option<String>) {
         if self.busy.replace(true) {
             return;
         }
@@ -703,35 +703,12 @@ impl Live {
         let spinner = gtk::Spinner::new();
         spinner.start();
         panel.append(&spinner);
-        panel.append(&wrapped(if receive_only(){"Reading the paired phone’s inbox. No pairing or submission is permitted."}else{"Confirm pairing on both devices if prompted. If pairing fails, use Scan nearby again. Allow message access and check notification permissions."},"heading"));
-        let method = if let Some(locator) = locator {
-            panel.append(&button(
-                "Cancel pairing",
-                glib::clone!(
-                    #[weak(rename_to=ui)]
-                    self,
-                    move || {
-                        session::run(
-                            session::call(Some(revision), Method::CancelPair { revision }),
-                            glib::clone!(
-                                #[weak]
-                                ui,
-                                move |r| {
-                                    ui.tell(if r.is_ok() {
-                                        "Cancellation requested."
-                                    } else {
-                                        "Pairing could not be cancelled."
-                                    });
-                                }
-                            ),
-                        );
-                    }
-                ),
-            ));
-            Method::Pair { locator }
-        } else {
-            Method::Connect
-        };
+        if let Some(locator) = locator {
+            self.pair(revision, locator, &panel);
+            return;
+        }
+        panel.append(&wrapped(if receive_only(){"Reading the paired phone’s inbox. No pairing or submission is permitted."}else{"Connecting to the paired phone. Allow message access and check notification permissions."},"heading"));
+        let method = Method::Connect;
         session::run(
             session::call(Some(revision), method),
             glib::clone!(

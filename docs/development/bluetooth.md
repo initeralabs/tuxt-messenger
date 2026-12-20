@@ -12,8 +12,16 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
 
 - Use the default powered BlueZ adapter and a canonical Bluetooth address.
   Alias matching is unsupported. Explicit pairing discovers that target if
-  necessary and delegates confirmation to the system's BlueZ agent. Reuse
-  requires an existing bond. No adapter power changes or bond removal.
+  necessary. The legacy CLI delegates confirmation to the system agent.
+  Connect and recovery require an existing bond. No adapter power changes
+  or bond removal.
+- For a new GUI bond, register a temporary bluer DisplayYesNo agent on
+  the session that owns the target device and calls Pair. Never request
+  default status. Accept one numeric comparison for the expected adapter
+  and device within 30 seconds. Reject unsupported callbacks, missing
+  approval and silent success. Drop the registration on every exit from
+  Pair, before MAP setup. Existing bonds skip agent registration. A bond
+  appearing during discovery requires separate review.
 - Advertise authenticated MNS with the public browse group before pairing.
   If MAP connection fails, keep the advertisement until retry or disconnect
   so the user can enable Show Notifications. Explicit reconnect repeats

@@ -760,3 +760,197 @@ async fn operator_release_requires_one_matching_approval_before_connect() {
     assert_eq!(fake.submissions.load(Ordering::SeqCst), 1);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn interactive_pair_is_private_single_use_and_durable_only_after_success() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin.call(Method::Disconnect).await.unwrap();
+    let start = || Method::PairInteractive {
+        revision: 1,
+        locator: locator.clone(),
+    };
+    let confirm = |challenge, revision| Method::ConfirmPair {
+        revision,
+        challenge,
+        approve: true,
+    };
+    fake.wait_for_agent.store(true, Ordering::Release);
+    assert!(matches!(
+        admin
+            .call(Method::PairInteractive {
+                revision: 1,
+                locator: token()
+            })
+            .await,
+        Err(Error::Conflict)
+    ));
+    let mut owner = another(base.path()).await;
+    let prompt = owner.call(start()).await.unwrap();
+    let old = prompt["challenge"].as_str().unwrap().to_owned();
+    assert!(prompt["code"] == format!("{:06}", 7));
+    assert!(matches!(
+        admin.call(confirm(old.clone(), 1)).await,
+        Err(Error::Expired)
+    ));
+    assert!(matches!(admin.call(start()).await, Err(Error::Busy)));
+    assert!(matches!(
+        owner.call(confirm(old.clone(), 2)).await,
+        Err(Error::Expired)
+    ));
+    let mut next = another(base.path()).await;
+    let new = next.call(start()).await.unwrap();
+    assert!(new["challenge"] != old);
+    assert!(matches!(
+        next.call(confirm(old.clone(), 1)).await,
+        Err(Error::Expired)
+    ));
+    assert!(
+        another(base.path())
+            .await
+            .pair_interactive(1, locator.clone(), |_| async { false })
+            .await
+            .is_err()
+    );
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+
+    let mut expired = another(base.path()).await;
+    let expiring = expired.call(start()).await.unwrap()["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        expired.call(confirm(expiring, 1)).await,
+        Err(Error::Io | Error::Expired)
+    ));
+    let mut lost = another(base.path()).await;
+    lost.call(start()).await.unwrap();
+    drop(lost);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match admin.call(start()).await {
+                Err(Error::Busy) => tokio::task::yield_now().await,
+                Ok(_) => break,
+                _ => panic!("unexpected admission result"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    server.stop().await;
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Unlock).await.unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(matches!(
+        admin.call(confirm(old, 1)).await,
+        Err(Error::Expired)
+    ));
+    another(base.path())
+        .await
+        .pair_interactive(1, locator.clone(), |code| async move {
+            code == format!("{:06}", 7)
+        })
+        .await
+        .unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == false);
+    admin.call(Method::Disconnect).await.unwrap();
+    fake.wait_for_agent.store(false, Ordering::Release);
+    another(base.path())
+        .await
+        .pair_interactive(1, locator, |_| async { panic!("existing bond prompted") })
+        .await
+        .unwrap();
+    assert_eq!(fake.connects.load(Ordering::Acquire), 3);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn revoke_during_comparison_withholds_approval_and_resume() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    fake.wait_for_agent.store(true, Ordering::Release);
+    let prompt = admin
+        .call(Method::PairInteractive {
+            locator,
+            revision: 1,
+        })
+        .await
+        .unwrap();
+    server.policy.revoke();
+    let result = admin
+        .call(Method::ConfirmPair {
+            challenge: prompt["challenge"].as_str().unwrap().into(),
+            revision: 1,
+            approve: true,
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Forbidden)));
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+    assert!(!fake.status().map);
+    server.stop().await;
+    let (server, mut admin, _) = Harness::start(base.path(), fake).await;
+    admin.call(Method::Unlock).await.unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn client_exit_after_approval_keeps_the_queue_paused() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    let locator = synthetic_locator();
+    admin.call(Method::Setup).await.unwrap();
+    admin
+        .call(Method::Pair {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin.call(Method::Disconnect).await.unwrap();
+    fake.wait_for_agent.store(true, Ordering::Release);
+    fake.hold_after_bond.store(true, Ordering::Release);
+    let owner = another(base.path()).await;
+    let opening = tokio::spawn(owner.pair_interactive(1, locator, |_| async { true }));
+    timeout(Duration::from_secs(2), fake.agent_started.notified())
+        .await
+        .unwrap();
+    opening.abort();
+    assert!(opening.await.is_err());
+    // The fake clears its observed status when the daemon disconnects.
+    timeout(Duration::from_secs(2), async {
+        while fake.status().paired {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}

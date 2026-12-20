@@ -106,6 +106,7 @@ async fn pair_or_reuse(
     session: &bluer::Session,
     phone: Address,
     pair: bool,
+    prompt: Option<Prompt>,
     status: &watch::Sender<Status>,
 ) -> Result<bluer::Device> {
     let adapter = session.default_adapter().await.map_err(|_| Error)?;
@@ -133,7 +134,18 @@ async fn pair_or_reuse(
                 return Err(Error);
             }
             if !device.is_paired().await.map_err(|_| Error)? {
-                device.pair().await.map_err(|_| Error)?;
+                agent::pair(
+                    adapter.name(),
+                    phone,
+                    prompt,
+                    async |agent| session.register_agent(agent).await.map_err(|_| Error),
+                    async { device.pair().await.map_err(|_| Error) },
+                )
+                .await?;
+            } else if prompt.is_some() {
+                // The bond appeared after the initial check, outside this
+                // comparison. Require the user to review it before reuse.
+                return Err(Error);
             }
             if device.is_paired().await.map_err(|_| Error)? {
                 return Ok(device);
@@ -243,7 +255,7 @@ pub(super) async fn recovery_transport<S, F: Future<Output = Result<Readiness>>>
 pub(super) async fn connect(
     locator: String,
     scope: Scope,
-    mode: ConnectMode,
+    (mode, prompt): (ConnectMode, Option<Prompt>),
     generation: u64,
     events: mpsc::Sender<mns::Event>,
     status: watch::Sender<Status>,
@@ -259,7 +271,7 @@ pub(super) async fn connect(
         Ok((session, profile))
     })
     .await?;
-    let device = pair_or_reuse(&session, phone, mode == ConnectMode::Pair, &status).await?;
+    let device = pair_or_reuse(&session, phone, mode == ConnectMode::Pair, prompt, &status).await?;
     status.send_modify(|s| s.paired = true);
     let stream = recovery_transport(
         mode,

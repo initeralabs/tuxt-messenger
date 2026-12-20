@@ -3,8 +3,10 @@ mod notifications;
 mod recovery;
 
 mod devices;
+mod pairing;
 pub(crate) use devices::Session;
 use devices::new_route;
+pub(crate) use pairing::PairPeer;
 use std::{
     path::PathBuf,
     sync::{
@@ -416,6 +418,7 @@ impl Service {
                 self.check(tag).await?;
                 Ok(session.response(event, revision))
             }
+            Method::PairInteractive { .. } | Method::ConfirmPair { .. } => Err(Error::Expired),
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
             Method::Connect => {
                 if policy.releases_queue(&method) {

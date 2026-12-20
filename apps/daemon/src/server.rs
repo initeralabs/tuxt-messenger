@@ -200,6 +200,10 @@ impl Policy {
         matches!(self.operator, Some((Operator::Delayed, _))) && matches!(method, Method::Connect)
     }
 
+    pub(crate) fn pairing_allowed(&self, stream: &UnixStream) -> bool {
+        self.permits(stream, ADMIN, true) && self.validation_connect_used.is_none()
+    }
+
     fn permits(&self, stream: &UnixStream, right: u8, scoped: bool) -> bool {
         if self.grants.load(Ordering::Acquire) & right != right {
             return false;
@@ -247,7 +251,10 @@ impl Policy {
 fn gui_method(method: &Method) -> bool {
     !matches!(
         method,
-        Method::Send { .. } | Method::Watch { .. } | Method::Hello { version: 1 }
+        Method::Pair { .. }
+            | Method::Send { .. }
+            | Method::Watch { .. }
+            | Method::Hello { version: 1 }
     )
 }
 
@@ -269,6 +276,8 @@ fn required(method: &Method) -> u8 {
             ADMIN | READ
         }
         Method::Discover { .. }
+        | Method::PairInteractive { .. }
+        | Method::ConfirmPair { .. }
         | Method::CancelPair { .. }
         | Method::Setup
         | Method::SaveDevice { .. }
@@ -313,6 +322,7 @@ async fn connection(
             request.method,
             Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
         );
+        let mut reply_id = Some(request.id);
         let mut result = if !admitted {
             Err(Error::Forbidden)
         } else {
@@ -324,9 +334,19 @@ async fn connection(
                 }
                 Method::Hello { .. } => Err(Error::Version),
                 _ if session.version == 0 => Err(Error::Version),
+                method @ Method::PairInteractive { .. } => {
+                    let peer = crate::service::PairPeer {
+                        stream: &mut stream,
+                        policy: &policy,
+                        id: &mut reply_id,
+                        stop: &mut stop,
+                    };
+                    service.interactive(&mut session, method, peer).await
+                }
                 method => service.handle(method, &policy, &mut session).await,
             }
         };
+        let Some(reply_id) = reply_id else { break };
         if release && result.is_ok() && policy.permits(&stream, right, scoped) {
             service.dispatch_queued(policy.clone()).await;
         }
@@ -343,7 +363,7 @@ async fn connection(
         if !matches!(
             timeout(
                 Duration::from_secs(5),
-                write_response(&mut stream, request.id, result)
+                write_response(&mut stream, reply_id, result)
             )
             .await,
             Ok(Ok(()))
@@ -414,6 +434,15 @@ fn validation_restricts_methods_and_never_retries() {
     for method in [
         Method::Discover { scan: true },
         Method::CancelPair { revision: 0 },
+        Method::PairInteractive {
+            locator: String::new(),
+            revision: 0,
+        },
+        Method::ConfirmPair {
+            challenge: String::new(),
+            revision: 0,
+            approve: true,
+        },
         Method::Pair {
             locator: String::new(),
         },

@@ -7,6 +7,7 @@ use tuxt_client::{Cursor, Error, Method};
 
 mod compose;
 mod keys;
+mod pairing;
 mod setup;
 
 fn clear(container: &Box) {
@@ -982,9 +983,30 @@ pub(super) fn exercise() {
     wait_for(|| ui.current(3) && dialog_has("Pair or reuse and connect"));
     assert_eq!(PAIRS.load(SeqCst), 0);
     click("Pair or reuse and connect");
-    wait_for(|| PAIRS.load(SeqCst) == 1);
+    wait_for(|| dialog_has("Codes match"));
+    let focus = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
+        .and_then(|widget| widget.first_child())
+        .and_downcast::<Label>()
+        .unwrap();
+    assert!(focus.text().as_str() == format!("{:06}", 7));
     click("Cancel pairing");
     wait_for(|| STOP_PAIR.load(SeqCst) == 1 && !ui.busy.get());
+    assert!(focus.text().is_empty());
+    let start = || ui.connect(3, Some("Fixture".into()));
+    start();
+    wait_for(|| dialog_has("Codes match"));
+    ui.close_dialog();
+    wait_for(|| STOP_PAIR.load(SeqCst) == 2 && !ui.busy.get());
+    assert_eq!(APPROVALS.load(SeqCst), 0);
+    start();
+    wait_for(|| dialog_has("Codes match"));
+    click("Codes match");
+    wait_for(|| APPROVALS.load(SeqCst) == 1 && !ui.busy.get());
+    for attempt in [4, 5] {
+        start();
+        wait_for(|| PAIRS.load(SeqCst) == attempt && !ui.busy.get());
+    }
+    assert_eq!(APPROVALS.load(SeqCst), 1);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     window.close();
 }

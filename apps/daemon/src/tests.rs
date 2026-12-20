@@ -47,6 +47,7 @@ pub(crate) struct Fake {
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
     wait_for_agent: AtomicBool,
+    hold_after_bond: AtomicBool,
     agent_started: Notify,
     candidate: Option<String>,
     submissions: AtomicUsize,
@@ -133,6 +134,27 @@ impl Phone for Fake {
         s.paired = true;
         s.map = true;
         Ok(())
+    }
+    async fn interactive(
+        &self,
+        route: &Route,
+        prompt: tuxt_bluetooth::Prompt,
+    ) -> Result<(), Error> {
+        if self.wait_for_agent.load(Ordering::Acquire) {
+            let (answer, decision) = oneshot::channel();
+            prompt
+                .send(tuxt_bluetooth::Confirmation { passkey: 7, answer })
+                .map_err(|_| Error::Offline)?;
+            if decision.await != Ok(true) {
+                return Err(Error::Offline);
+            }
+        }
+        if self.hold_after_bond.load(Ordering::Acquire) {
+            self.status.lock().unwrap().paired = true;
+            self.agent_started.notify_one();
+            self.resume.notified().await;
+        }
+        self.connect(route, false).await
     }
     async fn recover(&self, route: &Route) -> Result<(), Error> {
         self.connect(route, false).await

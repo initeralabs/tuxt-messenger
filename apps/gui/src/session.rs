@@ -277,6 +277,7 @@ pub(crate) mod fixture {
     pub static CANCELS: AtomicUsize = AtomicUsize::new(0);
     pub static SAVES: AtomicUsize = AtomicUsize::new(0);
     pub static PAIRS: AtomicUsize = AtomicUsize::new(0);
+    pub static APPROVALS: AtomicUsize = AtomicUsize::new(0);
     pub static STOP_PAIR: AtomicUsize = AtomicUsize::new(0);
     pub static REVISION: AtomicUsize = AtomicUsize::new(1);
     static IMPORTED: AtomicUsize = AtomicUsize::new(0);
@@ -311,18 +312,42 @@ pub(crate) mod fixture {
                 Method::Outbox { revision: 3, .. } => {
                     json!({"revision":3,"sequence":0,"truncated":false,"rows":[]})
                 }
-                Method::Pair { locator } if rev == 3 && locator == "Fixture" => {
-                    PAIRS.fetch_add(1, SeqCst);
-                    while STOP_PAIR.load(SeqCst) == 0 {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                Method::PairInteractive {
+                    locator,
+                    revision: 3,
+                } if rev == 3 && locator == "Fixture" => {
+                    let attempt = PAIRS.fetch_add(1, SeqCst);
+                    if attempt == 3 {
+                        return;
                     }
-                    let _ = tuxt_client::write_response(&mut peer, request.id, Err(Error::Offline))
-                        .await;
-                    return;
-                }
-                Method::CancelPair { revision: 3 } => {
-                    STOP_PAIR.fetch_add(1, SeqCst);
-                    json!({"revision":3,"cancellation_requested":true})
+                    if attempt == 4 {
+                        json!({"revision":3,"connected":true})
+                    } else {
+                        let challenge = uuid::Uuid::now_v7().to_string();
+                        let prompt =
+                            json!({"revision":3,"challenge":challenge,"code":format!("{:06}",7)});
+                        if tuxt_client::write_response(&mut peer, request.id, Ok(prompt))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if let Ok(reply) = tuxt_client::read_request(&mut peer).await {
+                            if matches!(reply.method,Method::ConfirmPair{revision:3,approve:true,challenge:ref token} if *token==challenge)
+                            {
+                                APPROVALS.fetch_add(1, SeqCst);
+                                let _ = tuxt_client::write_response(
+                                    &mut peer,
+                                    reply.id,
+                                    Ok(json!({"revision":3,"connected":true})),
+                                )
+                                .await;
+                            }
+                        } else {
+                            STOP_PAIR.fetch_add(1, SeqCst);
+                        }
+                        return;
+                    }
                 }
                 Method::Devices => {
                     json!({"revision":rev,"devices":[{"device_id":ID,"selected":true}]})

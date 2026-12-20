@@ -12,6 +12,8 @@ pub trait Phone: Send + Sync {
         Err(Error::Unavailable)
     }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error>;
+    async fn interactive(&self, route: &Route, prompt: tuxt_bluetooth::Prompt)
+    -> Result<(), Error>;
     async fn recover(&self, route: &Route) -> Result<(), Error>;
     async fn disconnect(&self) -> Result<(), Error>;
     async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error>;
@@ -32,6 +34,15 @@ impl Phone for Provider {
 
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
         self.connect(route.locator.clone(), route.scope, pair)
+            .await
+            .map_err(|_| Error::Offline)
+    }
+    async fn interactive(
+        &self,
+        route: &Route,
+        prompt: tuxt_bluetooth::Prompt,
+    ) -> Result<(), Error> {
+        self.interactive(route.locator.clone(), route.scope, prompt)
             .await
             .map_err(|_| Error::Offline)
     }

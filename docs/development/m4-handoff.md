@@ -52,7 +52,7 @@ private input and output off chat and command lines.
   explicit denial. Sharing is back on and the fresh recovery scan passed.
 - The local branch passed 246 workspace tests, the isolated GTK test,
   formatting, strict Clippy and all three debug builds. Recheck hosted workflows on the release candidate.
-- First pairing remains deferred pending an unpaired test phone. Preserve
+- [Integrated first pairing](m4.md#interactive-pairing-validation) awaits independent validation on the reserved unpaired phone. Preserve
   the existing bond. Orca was unavailable. Installed theme changes require
   consent. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
   passed on a private activation bus with synthetic threads. Notification
