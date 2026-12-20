@@ -42,6 +42,7 @@ pub async fn call(revision: Option<i64>, method: Method) -> Result<Value> {
 
 #[derive(Clone, PartialEq)]
 pub struct Snapshot {
+    pub query: String,
     pub status: Value,
     pub devices: Vec<Value>,
     pub rows: Vec<Value>,
@@ -87,6 +88,7 @@ pub async fn snapshot(limit: usize, query: String) -> Result<Snapshot> {
         return Err(Error::Expired);
     }
     let mut view = Snapshot {
+        query: query.clone(),
         status,
         devices: array(&devices, "devices")?.clone(),
         rows: vec![],
@@ -339,6 +341,13 @@ pub(crate) mod fixture {
                     }
                 }
                 Method::Drafts { .. } => json!({"recipients":[]}),
+                Method::Search { query } if query == "group" => {
+                    json!({"truncated":false,"rows":[{
+                        "message_id":ID,"status":"received","read_only":true,
+                        "ambiguous":false,"suspected_group":true
+                    }]})
+                }
+                Method::Search { .. } => json!({"truncated":false,"rows":[]}),
                 Method::Desktop { .. } => json!({"revision":rev,"mode":"private"}),
                 Method::History {
                     address,
