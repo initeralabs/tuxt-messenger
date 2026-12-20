@@ -100,7 +100,7 @@ def validate(root, locator, live, display):
                 require(arrived(base,dict(updated,validation=dict(identity="fixture",matched=True))))
                 print("m4_rehearsal=pass")
                 return
-            require(cached_locator(True)==locator)
+            require(cached_locator(True, allow_unresolved=True) == locator)
             gui["WAYLAND_DISPLAY"]=str(display)
             try:
                 with running(gui,binaries/"tuxt-gui") as app:

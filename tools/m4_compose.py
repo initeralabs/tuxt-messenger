@@ -100,7 +100,7 @@ def run(root, mode):
                    LANG="C.UTF-8",GSETTINGS_BACKEND="memory",WAYLAND_DISPLAY=str(display))
         try:
             if live and not delayed:
-                require(cached_locator(True)==locator)
+                require(cached_locator(True, allow_unresolved=True) == locator)
                 require(cli("connect")["connected"] is True)
                 wait_scan(cli,revision)
                 require(cli("outbox","--revision","1")["rows"]==[])
@@ -122,7 +122,7 @@ def run(root, mode):
                 item=queued(cli,device)
                 print("m4_queue=one_paused",flush=True)
                 release()
-                require(cached_locator(True)==locator)
+                require(cached_locator(True, allow_unresolved=True) == locator)
                 require(subprocess.run(["pgrep","-u",str(os.getuid()),"-x","tuxtd"],
                                        capture_output=True,timeout=5).stdout.split()==[str(service.pid).encode()])
                 require(queued(cli,device)==item)
