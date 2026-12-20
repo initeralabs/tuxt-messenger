@@ -19,7 +19,9 @@ are under `target/e170e9a/`. Rebuild if absent. Do not publish or push
 without authorization. Hosted Rust and license checks need the exact
 candidate on the remote. Revalidate if shipping another revision.
 
-1. **Required first launch.** No fresh fixture authorization recorded.
+1. **Required first launch.** The [isolated attempt](../research/hardware.md#m4-isolated-launch-with-an-existing-bond)
+   showed profile readiness on an existing bond. The authorization was used.
+   Require a different, genuinely unpaired fixture and fresh permission.
    Preserve all existing bonds. Follow [independent acceptance](m4.md#remaining-independent-acceptance)
    on a genuinely unpaired phone. Record launch to composer separately
    from profiles and any separately authorized first text. Check comparison,

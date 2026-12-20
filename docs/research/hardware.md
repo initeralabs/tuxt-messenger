@@ -207,6 +207,29 @@ After removal, no Tuxt package, running process or test unit remained.
 Bluetooth was blocked. The normal login service and personal history
 were outside this test.
 
+## M4 isolated launch with an existing bond
+
+On Omarchy, the isolated first-launch runner used debug binaries built
+from `bcab0e94c8ffdfff39560896b76fc5c065e505f8`. The ordinary service
+was paused with an empty outbox and temporarily stopped. Multiple paired
+MAP devices were cached. The adapter was powered, idle and had no competing
+MNS advertisement. The disposable desktop preflight passed.
+
+The monitor observed selection at 10 seconds, paired status at 15 seconds,
+MAP, MNS and inbox scan completion at 16 seconds and simultaneous profile
+readiness at 17 seconds. The operator reported an existing bond or no fresh
+comparison. Selection preceded the full 20-second inquiry required by
+Scan nearby. Paired status alone does not establish a new pairing.
+
+The operator described a quick, responsive UI. No separate composer time
+was measured. Window exit at 46 seconds is not that measurement. No fresh
+comparison, permission guidance, new-agent cleanup or first-time target
+was verified. The runner confirmed pause, an empty outbox and cleanup.
+No MNS advertisement remained. The ordinary service was restored paused
+with no active message profiles, no outstanding work and login startup
+disabled. No send, queue entry, contact import, retry or bond removal
+was performed.
+
 ## M4 ordinary installed reception
 
 On 2026-12-19 PST, an authorized existing-bond check used the ordinary
