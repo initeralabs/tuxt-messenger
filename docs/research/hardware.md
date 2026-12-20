@@ -278,6 +278,32 @@ service stayed active with no restart, login startup disabled, profiles
 disconnected and outbox empty. No outbound submission, queue entry,
 contact import, pairing or retry occurred. No repeat is authorized.
 
+## M4 live notification launch speed
+
+On 2026-12-19 PST the installed Classic client on Omarchy was updated
+to `0c550dd4af182ed366c3d6f223176348abdc19b8` using the
+[GUI-only procedure](../development/desktop.md#installed-latency-check)
+at `fb21e17`. All three installed executables matched the release build.
+The unchanged daemon and CLI needed no replacement. The ordinary user
+service remained running. The starting route was paused with an empty
+outbox. The operator verified the intended paired phone privately.
+BlueZ resolution, secure MAP, MNS and a complete scan passed.
+
+The operator confirmed Private previews and closed Classic. One separately
+authorized direct message arrived. The monitor observed the GUI launch,
+one new direct item and one sequence increment after 22 seconds. The
+operator clicked the fresh generic alert and reported that the correct
+conversation opened automatically with no noticeable delay after the
+window appeared. This is a qualitative observation from one live run.
+The [synthetic timings](../development/desktop.md#opening-a-conversation-promptly)
+measure a different interval.
+
+The GUI remained open at closeout. The monitor paused the route and
+verified an empty outbox. The installed CLI found the latest item once
+in offline search. MAP and MNS were disconnected, service restarts were
+zero and login startup remained disabled. No send, queue entry, contact
+import, pairing or retry occurred. No repeat is authorized.
+
 ## M4 installed notification routing
 
 On 2026-12-19 a [routing rehearsal](../../tools/m4-routing.bash) on
