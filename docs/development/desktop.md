@@ -6,7 +6,7 @@ The daemon owns notifications and continues receiving after the GUI closes. Only
 
 ## Privacy and previews
 
-The GUI's notification setting applies across phones. Off suppresses alerts. Private shows a generic alert. Sender and message modes disclose content to the desktop notification server and potentially to its history. Use Private on shared displays. The daemon asks the screensaver service before loading a preview and again before handing it to the desktop. An unknown lock state, a missing service or ambiguous message falls back to Private. A lock after handoff cannot retract content already given to the desktop.
+The GUI's notification setting applies across phones. Off suppresses alerts. Private shows a generic alert. The desktop may retain it in notification history, revealing that a message arrived and when. Sender and message modes disclose content to the desktop notification server and potentially to its history. Use Private on shared displays. The daemon asks the screensaver service before loading a preview and again before handing it to the desktop. An unknown lock state, a missing service or ambiguous message falls back to Private. A lock after handoff cannot retract content already given to the desktop.
 
 The initial mode comes from the daemon's `TUXT_NOTIFICATIONS` environment variable and defaults to `private`. Once changed in the GUI, the preference takes precedence on restart. The daemon stores only the mode in its private data directory's `notifications` file. A malformed preference disables alerts. Focus and activation data stay in memory.
 
@@ -14,7 +14,9 @@ The initial mode comes from the daemon's `TUXT_NOTIFICATIONS` environment variab
 
 The GUI uses a dedicated authenticated SDK v2 connection. `desktop.sync` requires read and administration rights, an unlocked vault and the current device revision. It supplies a direct address while that conversation is visible and active, otherwise null. A claim suppresses alerts for the exact direct sender on that selection only. It expires on socket closure, a revision change or after seven seconds without renewal.
 
-When the GUI binary is installed alongside the daemon, a transient notification can offer Open. The daemon listens for the default action matching that notification and service owner for up to ten seconds. At most sixteen listeners can be active. The D-Bus application activation carries no message identity or content. The daemon retains the latest click for up to twenty seconds. The next authorized desktop sync consumes it once, verifies the selected revision and resolves the local message again. Only unambiguous direct messages can return an address. The action cannot select a different phone, unlock storage, create a draft or send a reply.
+Only Private mode omits the transient hint. Sender and message previews still request transient delivery even when redacted. The desktop controls retention. A history entry is a reminder. Keeping it does not extend the action lifetime.
+
+When the GUI binary is installed alongside the daemon, a notification can offer Open. The daemon listens for the default action matching that notification and service owner for up to ten seconds. At most sixteen listeners can be active. The D-Bus application activation carries no message identity or content. The daemon retains the latest click for up to twenty seconds. The next authorized desktop sync consumes it once, verifies the selected revision and resolves the local message again. Only unambiguous direct messages can return an address. The action cannot select a different phone, unlock storage, create a draft or send a reply.
 
 ## Evidence
 
@@ -25,7 +27,7 @@ After building the three debug binaries, run `/usr/bin/python3 -I -B tests/gui_d
 ## Private desktop operator checks
 
 Run `bash tools/m4-alert.bash --rehearse` on a disposable bus first.
-With the operator ready, `--click` posts one generic transient alert on the
+With the operator ready, `--click` posts one generic alert on the
 desktop. Click within five seconds. The production notification listener
 targets an isolated application stub for this test. It checks one-shot
 consumption without activating an installed client. For `--locked`, wait
@@ -69,7 +71,7 @@ default). Never copy the history into test output. Leave alerts untouched.
 
 - Run `bash tools/m4-routing.bash --history` for one Private alert.
   After it expires, check whether history omitted it or kept a generic
-  entry. The desktop decides whether to honor the transient hint.
+  entry. Check that no sender or message content appears.
 - Run `bash tools/m4-routing.bash --locked`. Wait for
   `privacy=lock_now`, lock normally for 20 seconds and unlock privately.
   The runner checks the compositor before and after submitting one alert

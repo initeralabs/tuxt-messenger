@@ -225,10 +225,10 @@ then closed Classic. With the service still running, one separately
 authorized inbound direct message advanced the store sequence exactly
 once. The latest page contained one new direct item after 22 seconds.
 
-The GUI was closed at the 22-second sample. This alone cannot distinguish
-a missed action from opening and closing the conversation. Alert count,
-click routing, stale activation and desktop history privacy await operator
-confirmation. Do not repeat the incoming message.
+The operator saw exactly one generic alert and missed the click. The
+alert did not remain in desktop notification history. This candidate
+requested transient delivery in every mode. Live click routing and
+stale activation remain unverified. Do not repeat the incoming message.
 
 The runner paused the route and checked the empty outbox. An independent
 status check confirmed the disconnected profiles, unlocked history,

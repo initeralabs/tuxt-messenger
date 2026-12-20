@@ -28,7 +28,9 @@ candidate on the remote. Revalidate if shipping another revision.
    or denial. Reuse only a verified bond with new authorization.
 2. **Installed integration.** [Ordinary installed reception](../research/hardware.md#m4-ordinary-installed-reception)
    passed after the approved backup and migration. One authorized direct
-   item was stored after GUI exit and found offline. The session ended
+   item was stored after GUI exit and found offline. One generic alert
+   appeared. The operator missed the click and the transient alert left
+   no history entry. Live activation remains open. The session ended
    paused with an empty outbox. Keep the packages, encrypted backup and
    existing keyring intact. No repeat is authorized. See the
    [installed procedure](desktop.md#installed-operator-procedure).
