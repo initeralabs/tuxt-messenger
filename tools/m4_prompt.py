@@ -9,12 +9,12 @@ def prompt(channel, fixture):
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk, GLib
     loop = GLib.MainLoop()
-    window = Gtk.Window(title="Tuxt · Verify spare iPhone")
+    window = Gtk.Window(title="Tuxt · Verify paired iPhone")
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
     for side in ("top", "bottom", "start", "end"):
         getattr(box, "set_margin_"+side)(20)
     window.set_child(box)
-    box.append(Gtk.Label(label="Type the spare’s Bluetooth address with colons.\nSettings → General → About → Bluetooth"))
+    box.append(Gtk.Label(label="Type the intended iPhone’s Bluetooth address with colons.\nSettings → General → About → Bluetooth"))
     entry = Gtk.PasswordEntry()
     entry.set_show_peek_icon(False)
     box.append(entry)
