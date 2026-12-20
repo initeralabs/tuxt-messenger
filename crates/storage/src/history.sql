@@ -3,7 +3,7 @@
 -- Existing stores may have blank senders. Match Rust trim's Unicode White_Space
 -- set without changing any nonblank address or rewriting stored evidence.
 WITH senders AS (
-  SELECT scope,message_id,body,observed_ms,ambiguous,outbound,suspected_group,
+  SELECT scope,message_id,body,observed_ms,(ambiguous OR suspected_group) AS ambiguous,outbound,suspected_group,
          CASE WHEN trim(address,char(9,10,11,12,13,32,133,160,5760,
            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
            8232,8233,8239,8287,12288)) <> '' THEN address END AS address
@@ -23,7 +23,7 @@ WITH senders AS (
                   AND instr(lower(c.name),lower(?4))))
 ), page AS (
   SELECT message_id, observed_ms, address, ambiguous, outbound, suspected_group, bytes FROM ranked
-  WHERE position=1 ORDER BY observed_ms DESC,message_id DESC LIMIT ?5 OFFSET coalesce(?6,0)
+  WHERE position=1 ORDER BY observed_ms DESC,message_id DESC LIMIT ?5 OFFSET coalesce(?6,?7)
 ), bounded AS (
   -- Include the row crossing one MiB so the caller can report truncation.
   SELECT *, sum(bytes) OVER (ORDER BY observed_ms DESC,message_id DESC) - bytes AS prior_bytes

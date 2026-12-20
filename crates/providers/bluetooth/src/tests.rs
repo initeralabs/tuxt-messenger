@@ -302,6 +302,7 @@ fn bounded_contact_expansion() {
             given: None,
             family: None,
             phones: vec![1.to_string(); 4096],
+            emails: vec![],
         }],
     };
     assert!(transport::expand(snapshot).is_err());
@@ -970,4 +971,47 @@ async fn adapter_recovery_keeps_one_secure_stream_until_discovery_settles() {
         use tokio::io::AsyncReadExt;
         assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
     }
+}
+
+#[test]
+fn shared_contacts_keep_local_numbers_and_filter_invalid_email() {
+    let card = tuxt_pbap::Card {
+        formatted_name: Some("Fixture".into()),
+        phones: vec![
+            "+1 (202) 555-0100".into(),
+            "555-0100".into(),
+            "+44 (0) 20 1234 5678".into(),
+        ],
+        emails: vec!["valid@example.invalid".into(), "not an email".into()],
+        ..Default::default()
+    };
+    let rows = transport::expand(tuxt_pbap::Snapshot { cards: vec![card] }).unwrap();
+    assert_eq!(
+        rows.iter().map(|(_, a)| a.as_str()).collect::<Vec<_>>(),
+        [
+            "+12025550100",
+            "555-0100",
+            "+44 (0) 20 1234 5678",
+            "valid@example.invalid"
+        ]
+    );
+}
+
+#[test]
+fn shared_email_and_formatted_numbers_do_not_select_an_arbitrary_name() {
+    let card = |name: &str, phone: &str| tuxt_pbap::Card {
+        formatted_name: Some(name.into()),
+        phones: vec![phone.into()],
+        emails: vec!["shared@example.invalid".into()],
+        ..Default::default()
+    };
+    let rows = transport::expand(tuxt_pbap::Snapshot {
+        cards: vec![
+            card("One", "+1 (202) 555-0100"),
+            card("Two", "+12025550100"),
+            card("One", "+12025550100"),
+        ],
+    })
+    .unwrap();
+    assert!(rows.is_empty());
 }

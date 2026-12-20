@@ -35,6 +35,10 @@ use crate::{
 
 type Reply = Result<Value, Error>;
 
+// Keep M3's durable request namespace across local frontends. Changing it
+// would break cross-client receipt lookup and quarantine existing queues.
+const LOCAL_CALLER: &str = "local-cli";
+
 fn storage(e: StorageError) -> Error {
     match e {
         StorageError::MissingKey | StorageError::Locked | StorageError::Unreadable => Error::Locked,
@@ -46,6 +50,7 @@ fn storage(e: StorageError) -> Error {
 }
 
 pub struct Service {
+    desktop: notifications::Desktop,
     dir: PathBuf,
     vault: Arc<dyn Vault>,
     phone: Arc<dyn Phone>,
@@ -54,6 +59,8 @@ pub struct Service {
     stopping: AtomicBool,
     // Pairing, route installation, disconnection and dispatch must not interleave.
     session: Mutex<()>,
+    pairing: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    discovery: Mutex<()>,
     // Receive-only validation compares committed local IDs, never phone handles.
     observed: Option<Mutex<std::collections::BTreeSet<Uuid>>>,
 }
@@ -61,6 +68,7 @@ pub struct Service {
 impl Service {
     pub fn new(dir: PathBuf, vault: Arc<dyn Vault>, phone: Arc<dyn Phone>) -> Self {
         Self {
+            desktop: notifications::Desktop::new(&dir),
             dir,
             vault,
             phone,
@@ -68,6 +76,8 @@ impl Service {
             locked: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             session: Mutex::new(()),
+            pairing: Mutex::default(),
+            discovery: Mutex::default(),
             observed: None,
         }
     }
@@ -235,7 +245,7 @@ impl Service {
                         && self.phone.status().current(generation, scope)
                         && !self.locked.load(Ordering::Acquire) =>
                 {
-                    notifications::incoming(store, id).await;
+                    self.desktop.incoming(store, id).await;
                 }
                 (Err(_), _) => {
                     let _ = self.phone.disconnect().await;
@@ -287,6 +297,11 @@ impl Service {
         session.validate(&registry, &method)?;
         let revision = registry.revision;
         match method {
+            Method::Desktop { focus, mode, .. } => {
+                self.desktop
+                    .sync(store, revision, &session.lifetime, focus, mode)
+                    .await
+            }
             Method::Status => {
                 let mut status = self.phone.status();
                 if status.scope != registry.selected {
@@ -336,6 +351,30 @@ impl Service {
                 }
                 Ok(session.response(value, revision))
             }
+            Method::Discover { scan } => {
+                let _guard = self.discovery.try_lock().map_err(|_| Error::Busy)?;
+                let found = self.phone.discover(scan).await?;
+                self.check(tag).await?;
+                let current = store.registry().await.map_err(storage)?;
+                session.validate(&current, &Method::Discover { scan })?;
+                let devices = found
+                    .into_iter()
+                    .map(|device| {
+                        let saved = current
+                            .routes
+                            .iter()
+                            .find(|route| route.locator.eq_ignore_ascii_case(&device.locator));
+                        json!({"locator":device.locator,"name":device.name,"paired":device.paired,
+                        "device_id":saved.map(|route|route.scope.device.to_string())})
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!({"devices":devices,"revision":current.revision}))
+            }
+            Method::CancelPair { .. } => {
+                let cancel = self.pairing.lock().await.take().ok_or(Error::NotFound)?;
+                cancel.send(()).map_err(|_| Error::NotFound)?;
+                Ok(json!({"cancellation_requested":true,"revision":revision}))
+            }
             Method::Devices => {
                 let devices=registry.routes.iter().map(|r|json!({"device_id":r.scope.device.to_string(),"selected":Some(r.scope)==registry.selected})).collect::<Vec<_>>();
                 Ok(json!({"revision":revision,"devices":devices}))
@@ -370,7 +409,12 @@ impl Service {
                 Ok(session.response(event, revision))
             }
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
-            Method::Connect => self.connect(store, tag, None).await,
+            Method::Connect => {
+                if policy.releases_queue(&method) {
+                    self.check_release(store).await?;
+                }
+                self.connect(store, tag, None).await
+            }
             Method::Cancel { message_id } => {
                 let id = Uuid::parse_str(&message_id).map_err(|_| Error::Invalid)?;
                 Ok(receipt(store.cancel(MessageId(id)).await.map_err(storage)?))
@@ -384,13 +428,30 @@ impl Service {
                 let scope = route.scope;
                 let queued = matches!(method, Method::Queue { .. });
                 let view = match method {
+                    Method::History {
+                        address,
+                        offset,
+                        sequence,
+                        ..
+                    } => snapshot(
+                        store
+                            .history_page(scope, address, offset, sequence, 101)
+                            .await,
+                    ),
+                    Method::Drafts { .. } => {
+                        let mut recipients =
+                            store.draft_recipients(scope).await.map_err(storage)?;
+                        let truncated = recipients.len() > 100;
+                        recipients.truncate(100);
+                        Ok(json!({"recipients":recipients,"truncated":truncated}))
+                    }
                     Method::Outbox {
                         offset, sequence, ..
                     } => snapshot(store.outbox(scope, offset, sequence, 101).await),
                     Method::Receipt { request_id, .. } => {
                         let id = request_uuid(&request_id)?;
                         let saved = store
-                            .submission_receipt(scope, "local-cli".into(), id)
+                            .submission_receipt(scope, LOCAL_CALLER.into(), id)
                             .await
                             .map_err(storage)?;
                         self.check(tag).await?;
@@ -416,14 +477,15 @@ impl Service {
                         Ok(json!({"draft_revision":draft.revision,"text":draft.body}))
                     }
                     Method::Queue { consent: false, .. } => Err(Error::Invalid),
-                    Method::Contacts { refresh } => {
-                        if refresh {
+                    Method::Contacts { .. } | Method::RefreshContactsWithEmail { .. } => {
+                        let email = matches!(method, Method::RefreshContactsWithEmail { .. });
+                        if email || matches!(method, Method::Contacts { refresh: true }) {
                             let _guard = self.session.lock().await;
                             if !self.online(scope) {
                                 return Err(Error::Offline);
                             }
                             self.check(tag).await?;
-                            let contacts = self.phone.contacts().await?;
+                            let contacts = self.phone.contacts(email).await?;
                             self.check(tag).await?;
                             store
                                 .replace_contacts(scope, contacts)
@@ -464,7 +526,7 @@ impl Service {
                         request_id,
                     } => {
                         let request = SendRequest {
-                            caller: "local-cli".into(),
+                            caller: LOCAL_CALLER.into(),
                             request_id: request_uuid(&request_id)?,
                             scope,
                             recipient,
@@ -491,6 +553,60 @@ impl Service {
         }
     }
 
+    // A plain CLI connect must not release an operator queue before the
+    // runner records consent for this exact item. No ordinary mode uses this file.
+    async fn check_release(&self, store: &Store) -> Result<(), Error> {
+        use std::{
+            fs,
+            io::Read,
+            os::unix::fs::{MetadataExt, OpenOptionsExt},
+        };
+        let path = self.dir.join("dispatch-once");
+        let denied = |_| Error::Forbidden;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(&path)
+            .map_err(denied)?;
+        let meta = file.metadata().map_err(denied)?;
+        if !meta.is_file()
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+            || meta.uid() != rustix::process::getuid().as_raw()
+        {
+            return Err(Error::Forbidden);
+        }
+        fs::remove_file(path).map_err(denied)?;
+        let mut approved = Vec::new();
+        file.take(37).read_to_end(&mut approved).map_err(denied)?;
+        let registry = store.registry().await.map_err(storage)?;
+        let [route] = registry.routes.as_slice() else {
+            return Err(Error::Forbidden);
+        };
+        if registry.revision != 1
+            || registry.selected != Some(route.scope)
+            || !store.paused(route.scope).await.map_err(storage)?
+        {
+            return Err(Error::Forbidden);
+        }
+        let page = store
+            .outbox(route.scope, 0, None, 2)
+            .await
+            .map_err(storage)?;
+        let [item] = page.rows.as_slice() else {
+            return Err(Error::Forbidden);
+        };
+        if item.held
+            || item.outbound != Some(SendStatus::Queued)
+            || approved != item.id.0.to_string().as_bytes()
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {
         let _guard = self.session.lock().await;
         // The second validation route is synthetic and must always stay offline.
@@ -500,7 +616,8 @@ impl Service {
             return Err(Error::Forbidden);
         }
         let saved = store.connection_route().await.map_err(storage)?;
-        let pair = saved.is_none();
+        let first = saved.is_none();
+        let pair = locator.is_some();
         let route = match (saved, locator) {
             (Some(saved), Some(requested)) if !saved.locator.eq_ignore_ascii_case(&requested) => {
                 return Err(Error::Conflict);
@@ -513,8 +630,29 @@ impl Service {
             _ => return Err(Error::Invalid),
         };
         self.check(tag).await?;
-        if let Err(e) = self.phone.connect(&route, pair).await {
-            if !pair && self.phone.status().denied_for(route.scope) {
+        let connected = if pair {
+            let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+            *self.pairing.lock().await = Some(cancel);
+            let result = tokio::select! {
+                biased;
+                _=&mut cancelled=>Err(Error::Offline),
+                result=self.phone.connect(&route,true)=>result,
+            };
+            // Whichever socket takes the sender first wins. A late cancellation
+            // cannot turn a successful binding into an unreported resume.
+            if self.pairing.lock().await.take().is_none() {
+                let _ = self.phone.disconnect().await;
+                if !first {
+                    store.set_paused(route.scope, true).await.map_err(storage)?;
+                }
+                return Err(Error::Offline);
+            }
+            result
+        } else {
+            self.phone.connect(&route, false).await
+        };
+        if let Err(e) = connected {
+            if !first && self.phone.status().denied_for(route.scope) {
                 store.set_paused(route.scope, true).await.map_err(storage)?;
             }
             return Err(e);
@@ -528,7 +666,7 @@ impl Service {
             let _ = self.phone.disconnect().await;
             return Err(storage(e));
         }
-        if !pair && let Err(e) = store.set_paused(scope, false).await {
+        if !first && let Err(e) = store.set_paused(scope, false).await {
             let _ = self.phone.disconnect().await;
             return Err(storage(e));
         }
@@ -615,7 +753,7 @@ impl Service {
             let Some((id, request)) = queue.into_iter().next() else {
                 return;
             };
-            if request.caller != "local-cli"
+            if request.caller != LOCAL_CALLER
                 || request.scope != scope
                 || validate_payload(&request).is_err()
                 || !self.phone.status().current(status.generation(), scope)

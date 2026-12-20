@@ -4,6 +4,311 @@
 
 **[M0 passed](m0.md) on one setup.** SMS and email-addressed iMessage passed reconnect. RCS passed an individual exchange with delayed retrieval. See the [probe walkthrough](../../tools/probe/README.md). No device combination is certified. Copy the record below for each run. Label observations by OS build, adapter and carrier. Repeat after major iOS or Bluetooth stack changes.
 
+## M4 evidence scope
+
+The following observations cover development builds on one existing
+bond. The final review added daemon-side approval checks for the exact
+queued item and suppressed conflicting contact names. Those changes were
+verified with synthetic fixtures only. The following recovery checks
+used the reviewed M4 development build and a disposable encrypted store.
+
+## M4 automatic reconnect
+
+On 2026-12-19 the operator disconnected just the existing bond from
+the phone and confirmed the link returned without manual intervention.
+The [daemon runner](../../tools/m3-daemon-check.bash) observed a sync
+gap. BlueZ still reported unresolved services. After the secure stream
+grace period, Tuxt attempted direct MAP discovery, restored MAP and MNS
+automatically and cleared the gap. The rescan preserved the local inbox
+identities, sequence and device revision. Two clients agreed. The daemon
+finished paused with an empty outbox and removed the temporary history.
+No new arrival during the gap was tested.
+
+## M4 phone reboot
+
+On 2026-12-19 the operator restarted the phone after the initial scan.
+The monitor confirmed a sync gap and physical disconnection. The operator
+unlocked the phone without manually reconnecting. The link returned,
+Tuxt observed the secure stream grace period and attempted direct MAP
+discovery. BlueZ still reported unresolved services at rescan. A new
+session restored MAP and MNS automatically and cleared the gap with
+unchanged inbox identities, sequence and device revision. Both clients
+agreed. The daemon finished paused with an empty outbox and temporary
+storage was removed. This result covers one existing bond.
+
+## M4 adapter power cycle
+
+On 2026-12-19 the runner established both profiles and a matched scan
+before cycling the sole adapter. It scheduled independent power restoration,
+confirmed power loss and a sync gap, then confirmed power returned.
+The operator reported no manual reconnection. After the secure stream
+grace period Tuxt attempted direct MAP discovery. Both profiles recovered
+in a new session while BlueZ still reported unresolved services. The rescan
+cleared the gap with stable inbox identities, sequence and selection.
+Two clients agreed, teardown finished paused with an empty outbox and
+temporary storage was removed. A separate passive check confirmed power,
+the connected bond and removal of the local MNS advertisement. The
+cache-only readiness check still reported unresolved services.
+
+## M4 BlueZ restart
+
+On 2026-12-19 the operator restarted the system Bluetooth service once
+after the disposable daemon established its baseline. The monitor verified
+a new BlueZ bus owner and observed a sync gap. The link returned and the
+service cache changed from unresolved to resolved. A new session restored
+MAP and MNS automatically and cleared the gap. The rescan preserved inbox
+identities, sequence and selection revision. Both clients agreed. The
+daemon stopped paused with an empty outbox and removed temporary storage.
+An independent cache check confirmed the powered adapter, connected bond,
+resolved services and absence of the local MNS advertisement.
+
+## M4 daemon restarts
+
+The restart checks require resolved services. After the automatic reconnect
+check above, the operator manually cycled the existing connection to meet
+this separate precondition. On 2026-12-19 the initial scan and scheduled
+poll agreed. The runner killed only its disposable daemon, leaving the
+encrypted store and stale socket in place. The replacement reopened
+unpaused and automatically recovered MAP and MNS with no sync gap.
+The inbox identities, sequence and selection revision stayed unchanged.
+Two clients agreed, the outbox was empty and paused cleanup passed.
+This exercised daemon recovery with the private keyring available.
+Installed service supervision and an open GUI were outside the check.
+
+In a separate clean restart, the daemon paused after its first scan
+and stopped gracefully. The encrypted store reopened paused with the
+same selection and inbox. An explicit second connection restored both
+profiles and cleared the gap without changing the inbox identities or
+sequence. Both clients agreed and teardown verified a paused daemon,
+empty outbox and removal of the temporary store.
+
+## M4 device selection and keyring loss
+
+On 2026-12-19 two further receive-only sessions passed on the same
+bond. In the first, switching to a synthetic offline device exposed an
+empty history. Both switches advanced the selection revision and denied
+stale outbox reads. Switching back restored the original inbox identities
+while paused. Only one physical phone connected.
+
+In the second, the runner verified an empty outbox before stopping its
+private Secret Service. The daemon masked selection and sequence data,
+denied device and outbox reads and removed the MNS registration while
+still running. No unlock or reconnect followed. Both sessions removed
+their temporary stores. The desktop keyring stayed untouched.
+
+## M4 message sharing
+
+On 2026-12-19 the active session completed a scheduled poll without a
+sync gap. The operator could not confirm whether Show Notifications
+was off at that instant. This first run was inconclusive.
+After the operator confirmed the switch was on, a fresh
+explicit receive-only connection restored MAP and MNS and synced without
+a gap. Both disposable sessions ended paused with empty outboxes and
+removed their temporary stores.
+
+In a separate run the operator confirmed Show Notifications was off
+before a single connection attempt. Tuxt classified a permission denial
+during the handshake. The sequence did not advance. After the operator
+restored sharing, a new explicit connection in a fresh store synced
+successfully with both profiles and no gap. Both sessions finished paused
+with empty outboxes and verified cleanup. This did not test automatic
+resumption or persistence of the denial across a restart.
+
+During a subsequent timed check the operator confirmed Show Notifications
+was off before the monitor finished and kept it off until teardown.
+The monitor observed MNS callback loss, then MAP transport closure
+with a sync gap. The active session did not report an explicit denial.
+Transport closure alone cannot identify the cause. After the operator
+restored sharing, a fresh explicit connection established both profiles
+and synced without a gap. Both sessions ended paused with an empty
+outbox and removed their temporary stores.
+
+## M4 installed GUI during service restart
+
+On 2026-12-19 the desktop operator installed matching Arch packages
+0.1.0-4 built from ea4b9eb. The [restart runner](../../tools/m4-restart.bash)
+first passed a headless rehearsal with debug binaries. The visible check
+used the installed binaries and a temporary copy of the installed user
+unit. It retained the packaged daemon command, limited sockets to Unix
+and used a private bus, disposable keyring, synthetic device and local
+draft. It left the ordinary login service alone.
+
+After the first GUI edit saved, systemd restarted the test daemon.
+The daemon PID changed and the GUI process stayed open. The CLI
+verified the same draft and revision. The window showed Service
+unavailable. One manual Refresh restored the list. The operator reopened
+the draft, confirmed the first edit and saved another. After window
+closure the CLI verified changed text and a newer revision. The device
+remained paused with an empty outbox. Temporary cleanup passed. After
+package removal the binaries and unit were absent and no test unit
+remained loaded.
+This check did not exercise unsaved edits, a connected phone or automatic
+GUI recovery.
+
+### Automatic recovery regression checks
+
+After the fix, a headless Sway rehearsal with debug binaries restarted
+the isolated systemd unit and verified a second saved edit in the same
+GUI process without Refresh or conversation selection. A separate AT-SPI
+test observed the private view disappear during an extended outage and
+return with the same saved draft and unchanged draft revision. Changing
+the device during a second outage prevented restoration of the old view.
+The GTK socket fixture retained an unresolved receipt across an outage
+without another submission. These checks used synthetic data.
+
+### Installed automatic recovery retest
+
+On 2026-12-19 all three Arch packages were rebuilt from bc86b27, which
+has the same application and packaging code as the fix in 80dcdd4.
+The original and rebuilt packages shared version 0.1.0-4. All three
+installed executables matched the binaries extracted from the fresh
+archives byte for byte. The extracted binaries
+also passed the separate headless AT-SPI outage and device switch checks.
+
+On the physical desktop, the operator edited the synthetic draft once.
+The private systemd unit restarted with a new daemon PID. The same GUI
+process stayed open and the saved draft and revision matched. The operator
+confirmed the same thread and first edit were visible without Refresh
+or reselection, then used F8 to make a second edit. After the window
+closed the CLI verified changed text and a newer draft revision. The
+device remained paused with an empty outbox. Temporary cleanup passed.
+After removal, no Tuxt package, running process or test unit remained.
+Bluetooth was blocked. The normal login service and personal history
+were outside this test.
+
+## M4 installed notification routing
+
+On 2026-12-19 a [routing rehearsal](../../tools/m4-routing.bash) on
+headless Sway passed after wtype supplied a virtual keyboard for GTK
+focus. On the physical desktop the first alert timed out without a
+confirmed click. On a separately approved attempt the operator clicked
+the generic Private alert and verified that the installed GUI opened the
+intended conversation. The daemon test also verified that the GUI
+consumed the activation and reported that thread active at the correct
+device revision.
+
+The desktop notification server and packaged GTK binary were real.
+A private D-Bus session launched the GUI using the installed activation
+file. The daemon test supplied two synthetic conversations and a
+notification action with a fake phone. No physical message, normal
+login service or desktop notification history was tested. After removal
+the packages, launcher and service were absent and no Tuxt process remained.
+
+## M4 private desktop with synthetic data
+
+On 2026-12-19 the operator used [the demo launcher](../../tools/m4-desktop.bash)
+and confirmed F8 composer focus, multiline entry with Enter, IME input and
+preservation of both lines through narrow and wide resizing. This check
+used synthetic conversations without a daemon or phone.
+
+The larger-text demo passed keyboard traversal, draft and focus retention
+across temporary palette changes, and the read-only group check. The
+installed theme was unchanged. A second run with a longer synthetic
+thread confirmed the top visible line, multiline draft and typing focus
+survived the swap.
+
+The [synthetic alert runner](../../tools/m4-alert.bash) passed a private
+bus rehearsal. On the real desktop, clicking the generic notification
+activated a private application stub and the pending selection was
+consumed once. An initial lock check timed out before notification.
+With the Omarchy compositor lock confirmed before and after the call,
+the full preview path submitted a generic alert without loading content.
+The operator saw no Tuxt alert while locked. This covers conservative
+fallback, including an unavailable screensaver service. Real phone notification routing into an installed GUI and
+notification history remain separate checks.
+
+With separate explicit authorization, the operator queued and cancelled
+one generated draft on an isolated desktop using the real GUI and daemon.
+The runner observed queued then cancelled and verified a paused empty
+outbox after exit. Bluetooth sockets and the system bus were unavailable.
+No phone dispatch or reconnect was exercised by this cancellation check.
+
+## M4 shared contacts on the existing bond
+
+Two separately authorized receive-only sessions each allowed one
+phone-only refresh. PBAP completed in the first run but the operator
+saw an access error. The exact cause remains unknown. After disabling
+repeat clicks and fixing stale headers, the second run completed
+without an error and confirmed a nonempty disposable contact cache.
+The operator could not verify the expected names or search results for
+a phone thread and an email thread. Both sessions finished paused.
+
+The follow-up implementation removes common formatting separators from
+explicit international contact numbers and adds a separate opt-in email
+refresh. Synthetic tests cover the selector, filtering unsolicited fields,
+contact display, stale revisions and replacing cached email entries.
+
+A third separately authorized disposable run used one email-inclusive
+refresh. The runner verified connection, PBAP completion and cached email
+entries. The operator confirmed the correct name and successful name
+search separately for an international telephone thread and an email
+thread. The session finished paused with an empty outbox and the temporary
+store was removed. The first access error was not reproduced.
+
+## M4 immediate submission on the existing bond
+
+The local M4 working tree based on `c8eab37` passed the passive check
+and an authorized disposable connection. The operator verified a direct
+destination and a saved draft before explicitly authorizing one immediate
+GUI submission. The [runner](../../tools/m4-compose.bash) observed an
+accepted record and verified a paused empty outbox on exit. The operator
+identified iMessage and reported one matching copy at the consenting recipient. No retry, reply or delayed submission was
+authorized in this session. This result covers one route only. The later
+Enter shortcut and reopened draft changes were tested separately.
+
+## M4 delayed submission after GUI exit
+
+On 2026-12-19 the operator used the local M4 build on the existing bond.
+The operator separately approved a fresh offline draft session, one queue
+entry and finally one connection and dispatch. The operator reviewed the
+sole queued item privately and closed GTK. The runner confirmed a paused,
+unheld entry, waited for explicit release and rechecked the bond, daemon
+and unchanged item. One CLI connection triggered the daemon's normal queue
+dispatch routine. The runner observed an accepted record, paused the
+session and verified an empty outbox before cleanup. The operator reported
+iMessage and one matching copy at the consenting recipient. No retry or reply
+was attempted. This covers explicit resume after GUI exit. Automatic
+reconnection and restart were outside this physical session.
+
+## M4 background receipt and offline search
+
+On 2026-12-19 a separate authorized run on the existing bond used the
+M4 binaries at `c8eab37` and the local `--background` extension of
+[the disposable runner](../../tools/m4-receive.bash). The ordinary daemon
+was stopped. The validation session synchronized, registered MNS and
+remained connected after the operator closed the GUI. Only then was a
+consenting sender cued for one explicitly authorized incoming message.
+The operator confirmed phone receipt. The runner observed a later commit
+and a changed inbound identity set matching the daemon observations.
+It paused the session before reopening the GUI. The operator confirmed
+one matching copy and working search offline. The runner verified the
+paused scope again after the offline window closed and exited cleanly.
+
+This establishes background receipt on one bond. It does not distinguish
+a live event from a scheduled scan. The validation daemon suppresses
+desktop alerts. It cannot establish notification activation, lock-screen
+privacy or outbound behavior. No local submission, queue entry, manual
+reply or retry was authorized or attempted.
+
+## M4 Classic receive-only check
+
+On 2026-12-19 the M4 working tree based on the M3 merge passed one
+authorized receive-only session using [the disposable runner](../../tools/m4-receive.bash).
+The existing paired phone was initially disconnected. After the operator
+reconnected it, the passive gate passed. The operator explicitly connected
+from the private GTK window. MAP and MNS became active and the daemon
+reported no gap in its scan window. The operator confirmed the conversation
+list, opening a thread and narrow Back navigation. Both profiles remained
+active immediately after the GUI exited. The runner paused the session,
+verified that the observed inbound identities matched the disposable store
+and removed it. No pairing, queue admission, reply or submission was attempted.
+
+This checks one existing bond with automatic recovery disabled. No new
+message after exit was required. A separate test phone was unavailable for
+timed first pairing. Later keyboard and presentation changes received
+isolated tests only. See [M4 evidence](../development/m4.md#checkpoint-evidence-and-remaining-gates)
+for the separate software checks.
+
 ## M3 CLI preview compatibility summary
 
 These results apply to one existing Linux and stock iPhone pairing on

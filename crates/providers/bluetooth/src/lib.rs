@@ -2,6 +2,8 @@
 
 //! Single phone, one MAP actor, independently acknowledged notifications.
 #![forbid(unsafe_code)]
+mod discovery;
+pub use discovery::{Candidate, candidates};
 mod inbox;
 mod sdp;
 #[cfg(test)]
@@ -180,7 +182,7 @@ enum ConnectMode {
 enum Command {
     Connect(String, Scope, ConnectMode, Reply<()>),
     Sync(Reply<()>),
-    Contacts(Reply<Vec<(String, String)>>),
+    Contacts(bool, Reply<Vec<(String, String)>>),
     Submit(Scope, u64, Attempt, oneshot::Sender<Outcome>, DispatchGuard),
     Disconnect(Reply<()>),
 }
@@ -232,7 +234,14 @@ impl Provider {
         self.request(Command::Disconnect).await
     }
     pub async fn refresh_contacts(&self) -> Result<Vec<(String, String)>> {
-        self.request(Command::Contacts).await
+        self.refresh_selected_contacts(false).await
+    }
+    pub async fn refresh_selected_contacts(
+        &self,
+        include_email: bool,
+    ) -> Result<Vec<(String, String)>> {
+        self.request(|tx| Command::Contacts(include_email, tx))
+            .await
     }
 
     pub async fn submit(
@@ -389,7 +398,7 @@ async fn run(
         match work {
             Work::Command(command) => match command {
                 None => break,
-                Some(Command::Connect(locator, scope, mode, tx)) => {
+                Some(Command::Connect(locator, scope, mode, mut tx)) => {
                     // A listing may have been refused while recovery was queued.
                     // Only an explicit action can clear the same route's denial.
                     if mode == ConnectMode::Recovery && updates.borrow().denied_for(scope) {
@@ -411,7 +420,16 @@ async fn run(
                     );
                     // A successful handshake may have straddled suspend.
                     // Never announce readiness or start a scan on that link.
-                    let opened = timeout(Duration::from_secs(90), opening).await;
+                    let opened = tokio::select! {
+                        biased;
+                        _ = tx.closed(), if mode==ConnectMode::Pair => {
+                            // Dropping bluer's pair future requests CancelPairing.
+                            pending.take();
+                            offline(&mut link,&updates);
+                            continue;
+                        }
+                        result=timeout(Duration::from_secs(90),opening)=>result,
+                    };
                     let resumed = updates.borrow().slept_since_open(suspend_time());
                     match opened {
                         Ok(Ok(new)) if !resumed => link = Some(new),
@@ -464,13 +482,14 @@ async fn run(
                     let _ = tx.send(result);
                     continue;
                 }
-                Some(Command::Contacts(tx)) => {
+                Some(Command::Contacts(include_email, tx)) => {
                     let result = match &link {
-                        Some(active) => {
-                            timeout(Duration::from_secs(45), transport::contacts(active.phone))
-                                .await
-                                .unwrap_or(Err(Error))
-                        }
+                        Some(active) => timeout(
+                            Duration::from_secs(45),
+                            transport::contacts(active.phone, include_email),
+                        )
+                        .await
+                        .unwrap_or(Err(Error)),
                         None => Err(Error),
                     };
                     updates.send_modify(|s| s.pbap = result.is_ok());

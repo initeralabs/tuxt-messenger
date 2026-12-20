@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path fill="#286b69" d="M18 4h28a14 14 0 0 1 14 14v20a14 14 0 0 1-14 14H28L11 61l2-10a14 14 0 0 1-9-13V18A14 14 0 0 1 18 4Z"/>
+  <path fill="#162938" d="M13 40q5-7 5-15c0-20 28-20 28 0q0 8 5 15-5 6-19 6t-19-6Z"/>
+  <path fill="#fff" d="M32 22c-8-11-16 2-10 9l-4 10q14 7 28 0l-4-10c6-7-2-20-10-9Z"/>
+  <g fill="#162938"><circle cx="26" cy="25" r="2"/><circle cx="38" cy="25" r="2"/></g>
+  <path fill="#dc8514" d="m26 30 6-3 6 3-6 5Z"/>
+</svg>

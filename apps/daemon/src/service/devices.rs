@@ -4,6 +4,7 @@ use tuxt_storage::Registry;
 
 #[derive(Default)]
 pub(crate) struct Session {
+    pub(super) lifetime: Arc<()>,
     pub version: u32,
     revision: Option<i64>,
     locked_hello: bool,
@@ -16,7 +17,13 @@ impl Session {
             && (multiple
                 || matches!(
                     method,
-                    Method::Devices
+                    Method::Desktop { .. }
+                        | Method::RefreshContactsWithEmail { .. }
+                        | Method::Devices
+                        | Method::Discover { .. }
+                        | Method::CancelPair { .. }
+                        | Method::History { .. }
+                        | Method::Drafts { .. }
                         | Method::Outbox { .. }
                         | Method::Receipt { .. }
                         | Method::Draft { .. }
@@ -45,11 +52,16 @@ impl Session {
         }
         match method {
             Method::Watch { .. } | Method::Send { .. } if multiple => Err(Error::Expired),
-            Method::Outbox { revision, .. }
+            Method::History { revision, .. }
+            | Method::Drafts { revision }
+            | Method::CancelPair { revision }
+            | Method::Outbox { revision, .. }
             | Method::Receipt { revision, .. }
             | Method::Draft { revision, .. }
             | Method::UpdateDraft { revision, .. }
             | Method::Queue { revision, .. }
+            | Method::Desktop { revision, .. }
+            | Method::RefreshContactsWithEmail { revision }
             | Method::WatchScoped { revision, .. }
             | Method::SendScoped { revision, .. }
             | Method::SelectDevice { revision, .. }

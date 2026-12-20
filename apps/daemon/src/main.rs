@@ -26,17 +26,30 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> io::Result<()> {
-    let physical = std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--validation-physical");
-    let (validation, reopen, recover_once) =
-        match std::env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-            [] => (false, false, false),
-            [flag] if physical || flag == "--validation-receive-only" => (true, false, false),
-            [flag] if flag == "--validation-reopen" => (true, true, false),
-            [flag] if flag == "--validation-recover-once" => (true, true, true),
-            _ => return Err(io::ErrorKind::PermissionDenied.into()),
-        };
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next();
+    let mode = flag.as_deref().and_then(|s| s.to_str());
+    if args.next().is_some() || (flag.is_some() && mode.is_none()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let validation = mode.is_some();
+    let recover_once = mode == Some("--validation-recover-once");
+    let reopen = recover_once || mode == Some("--validation-reopen");
+    let physical = mode == Some("--validation-physical");
+    let operator = match mode {
+        Some("--validation-gui-offline") => Some(server::Operator::Offline),
+        Some("--validation-gui-delayed") => Some(server::Operator::Delayed),
+        Some("--validation-gui-once") => Some(server::Operator::Immediate),
+        Some(
+            "--validation-gui"
+            | "--validation-gui-contacts"
+            | "--validation-gui-email"
+            | "--validation-receive-only",
+        )
+        | None => None,
+        _ if reopen || physical => None,
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
+    };
     if getuid().is_root() || getuid() != geteuid() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -62,6 +75,15 @@ async fn run() -> io::Result<()> {
     let cli = std::env::current_exe()?.with_file_name("tuxt");
     let policy = Arc::new(if recover_once {
         server::Policy::recovery_validation(cli)
+    } else if let Some(operation) = operator {
+        server::Policy::operator_validation(cli, operation)
+    } else if matches!(
+        mode,
+        Some("--validation-gui-contacts" | "--validation-gui-email")
+    ) {
+        server::Policy::contact_validation(cli, mode == Some("--validation-gui-email"))
+    } else if mode == Some("--validation-gui") {
+        server::Policy::gui_validation(cli)
     } else if validation {
         server::Policy::validation(cli)
     } else {
@@ -73,7 +95,7 @@ async fn run() -> io::Result<()> {
         Arc::new(keys::Desktop),
         Arc::new(provider),
     );
-    let service = Arc::new(if validation {
+    let service = Arc::new(if validation && operator.is_none() {
         service.validation()
     } else {
         service

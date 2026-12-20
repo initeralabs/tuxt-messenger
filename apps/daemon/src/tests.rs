@@ -35,12 +35,15 @@ use tuxt_storage::{Contact, Key, Mode, Route, SendRequest};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
     locked: AtomicBool,
     status: Mutex<Status>,
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
+    wait_for_agent: AtomicBool,
+    agent_started: Notify,
+    candidate: Option<String>,
     submissions: AtomicUsize,
     attempts: AtomicUsize,
     uncertain: AtomicBool,
@@ -81,7 +84,26 @@ impl Phone for Fake {
     fn status(&self) -> Status {
         *self.status.lock().unwrap()
     }
+    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+        let mut candidates = vec![tuxt_bluetooth::Candidate {
+            locator: token(),
+            name: token(),
+            paired: true,
+        }];
+        if scan && let Some(locator) = self.candidate.clone() {
+            candidates.push(tuxt_bluetooth::Candidate {
+                locator,
+                name: token(),
+                paired: false,
+            });
+        }
+        Ok(candidates)
+    }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
+        if pair && self.wait_for_agent.load(Ordering::Acquire) {
+            self.agent_started.notify_one();
+            self.resume.notified().await;
+        }
         self.connects.fetch_add(1, Ordering::SeqCst);
         if self.refuse_connection.load(Ordering::Acquire) {
             return Err(Error::Offline);
@@ -103,7 +125,13 @@ impl Phone for Fake {
         *self.status.lock().unwrap() = Status::default();
         Ok(())
     }
-    async fn contacts(&self) -> Result<Vec<Contact>, Error> {
+    async fn contacts(&self, include_email: bool) -> Result<Vec<Contact>, Error> {
+        if include_email {
+            return Ok(vec![Contact {
+                name: token(),
+                address: "test@example.invalid".into(),
+            }]);
+        }
         Ok(vec![Contact {
             name: token(),
             address: token(),
@@ -346,7 +374,7 @@ async fn lost_client_response_and_lost_ack_never_repeat_the_write() {
     server.stop().await;
 }
 
-fn incoming(fake: &Fake) -> Observation {
+pub(crate) fn incoming(fake: &Fake) -> Observation {
     Observation {
         scope: fake.status().scope.unwrap(),
         external_id: token().into_bytes(),
@@ -807,4 +835,82 @@ async fn validation_compares_observed_ids_across_encrypted_restart() {
         service.shutdown().await.unwrap();
     }
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn desktop_disconnect_preserves_background_receive_and_rejects_stale_preferences() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut desktop, mut reader) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut desktop).await;
+    let revision = desktop.call(Method::Status).await.unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    let observation = incoming(&fake);
+    let sync = |revision, mode: &str| Method::Desktop {
+        revision,
+        focus: observation.evidence.sender.clone(),
+        mode: Some(mode.into()),
+    };
+    let saved = desktop.call(sync(revision, "off")).await.unwrap();
+    assert!(saved["mode"] == "off" && saved["activation"].is_null());
+    assert!(matches!(
+        desktop.call(sync(revision + 1, "full")).await,
+        Err(Error::Expired)
+    ));
+    drop(desktop);
+    let (tx, rx) = mpsc::channel(1);
+    tx.send(Event::Observation {
+        live: true,
+        generation: 0,
+        observation,
+    })
+    .await
+    .unwrap();
+    drop(tx);
+    server.service.receive(rx).await;
+    let snapshot = reader.call(Method::Conversations).await.unwrap();
+    assert!(snapshot["rows"][0]["status"] == "received");
+    let settings = reader
+        .call(Method::Desktop {
+            revision,
+            focus: None,
+            mode: None,
+        })
+        .await
+        .unwrap();
+    assert!(settings["mode"] == "off" && settings["activation"].is_null());
+    assert_eq!(fake.attempts.load(Ordering::SeqCst), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn email_refresh_is_scoped_and_phone_only_replaces_it() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake).await;
+    setup(&mut client).await;
+    let revision = client.call(Method::Status).await.unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        client
+            .call(Method::RefreshContactsWithEmail {
+                revision: revision + 1
+            })
+            .await,
+        Err(Error::Expired)
+    );
+    let page = client
+        .call(Method::RefreshContactsWithEmail { revision })
+        .await
+        .unwrap();
+    assert!(page["contacts"][0]["address"] == "test@example.invalid");
+    let default = client
+        .call(Method::Contacts { refresh: true })
+        .await
+        .unwrap();
+    assert!(default["contacts"][0]["address"] != "test@example.invalid");
+    drop(client);
+    server.stop().await;
 }

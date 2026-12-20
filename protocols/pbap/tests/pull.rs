@@ -26,6 +26,10 @@ fn field(id: u8, bytes: &[u8]) -> Vec<u8> {
 }
 
 async fn run(steps: &[Step<'_>], budget: Budget) -> Result<Snapshot, Error> {
+    run_selected(steps, budget, false).await
+}
+
+async fn run_selected(steps: &[Step<'_>], budget: Budget, email: bool) -> Result<Snapshot, Error> {
     let (client, server) = duplex(32);
     let phone = async move {
         let mut peer = Codec::new(server, 1024, 4096).unwrap();
@@ -59,7 +63,27 @@ async fn run(steps: &[Step<'_>], budget: Budget) -> Result<Snapshot, Error> {
                     let [a, b] = offset.to_be_bytes();
                     let [c, d] = limit.to_be_bytes();
                     params = vec![
-                        4, 2, c, d, 5, 2, a, b, 6, 8, 0, 0, 0, 0, 0, 0, 0, 0x87, 7, 1, 1,
+                        4,
+                        2,
+                        c,
+                        d,
+                        5,
+                        2,
+                        a,
+                        b,
+                        6,
+                        8,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        u8::from(email),
+                        0x87,
+                        7,
+                        1,
+                        1,
                     ];
                     field(0x49, data)
                 }
@@ -91,7 +115,10 @@ async fn run(steps: &[Step<'_>], budget: Budget) -> Result<Snapshot, Error> {
         assert!(peer.read().await.is_err());
     };
     timeout(Duration::from_secs(5), async {
-        let (result, ()) = tokio::join!(pull(client, Limits::default(), budget), phone);
+        let (result, ()) = tokio::join!(
+            tuxt_pbap::pull_selected(client, Limits::default(), budget, email),
+            phone
+        );
         result
     })
     .await
@@ -271,4 +298,21 @@ async fn whole_pull_deadline_closes_stalled_session() {
     let mut wire = Vec::new();
     peer.read_to_end(&mut wire).await.unwrap();
     assert!(!wire.is_empty());
+}
+
+#[tokio::test]
+async fn email_selector_is_opt_in_even_if_phone_ignores_filter() {
+    let data=b"BEGIN:VCARD\nVERSION:3.0\nFN:Fixture\nitem1.EMAIL;TYPE=HOME:user@example.invalid\nEND:VCARD";
+    assert!(matches!(
+        run(&[Size(1), Page(0, 1, data), Size(1)], Budget::default()).await,
+        Err(Error::NoUsableContacts)
+    ));
+    let book = run_selected(
+        &[Size(1), Page(0, 1, data), Size(1), Disconnect],
+        Budget::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(book.cards[0].emails, ["user@example.invalid"]);
 }

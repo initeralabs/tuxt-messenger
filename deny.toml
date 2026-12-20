@@ -19,3 +19,11 @@ allow = ["Zlib"]
 name = "subtle"
 version = "=2.6.1"
 allow = ["BSD-3-Clause"]
+
+# GTK system-deps uses cfg-expr for build-time target detection. The crate
+# includes Apache 2.0 and the additional LLVM permissions in its LICENSE.
+# Retain that complete file with any redistribution of its sources.
+[[licenses.exceptions]]
+name = "target-lexicon"
+version = "=0.13.5"
+allow = ["Apache-2.0 WITH LLVM-exception"]

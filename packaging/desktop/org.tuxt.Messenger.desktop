@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+[Desktop Entry]
+Type=Application
+Name=Tuxt Messenger
+Comment=Read and compose messages through your paired phone
+Exec=tuxt-gui
+Icon=org.tuxt.Messenger
+Terminal=false
+DBusActivatable=true
+Categories=Network;InstantMessaging;
+Keywords=Bluetooth;SMS;

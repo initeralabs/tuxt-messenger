@@ -134,6 +134,7 @@ async fn size<S: AsyncRead + AsyncWrite + Unpin>(session: &mut Session<S>) -> Re
 
 async fn collect<S: AsyncRead + AsyncWrite + Unpin>(
     mut session: Session<S>,
+    include_email: bool,
     budget: Budget,
 ) -> Result<Snapshot, Error> {
     let total = size(&mut session).await?;
@@ -152,14 +153,28 @@ async fn collect<S: AsyncRead + AsyncWrite + Unpin>(
         params.extend(limit.to_be_bytes());
         params.extend([5, 2]);
         params.extend(offset.to_be_bytes());
-        // PropertySelector VERSION, FN, N, TEL only. Request vCard 3.0.
-        params.extend([6, 8, 0, 0, 0, 0, 0, 0, 0, 0x87, 7, 1, 1]);
+        // PropertySelector VERSION, FN, N, TEL and optionally EMAIL (bit 8). Request vCard 3.0.
+        params.extend([
+            6,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            u8::from(include_email),
+            0x87,
+            7,
+            1,
+            1,
+        ]);
         let page = session.get(&request(&params)).await?;
         if parameters(&page.metadata)?.is_some_and(|n| n != total) {
             return Err(Error::SizeChanged);
         }
         remaining = remaining.checked_sub(page.body.len()).ok_or(Error::Limit)?;
-        let received = vcard::page(&page.body, limit)?;
+        let received = vcard::page(&page.body, limit, include_email)?;
         offset += received.len() as u16;
         cards.extend(received);
         if offset == total {
@@ -185,12 +200,21 @@ pub async fn pull<S: AsyncRead + AsyncWrite + Unpin>(
     limits: Limits,
     budget: Budget,
 ) -> Result<Snapshot, Error> {
+    pull_selected(stream, limits, budget, false).await
+}
+
+pub async fn pull_selected<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    limits: Limits,
+    budget: Budget,
+    include_email: bool,
+) -> Result<Snapshot, Error> {
     if budget.page_size == 0 || budget.max_pages == 0 || budget.deadline.is_zero() {
         return Err(Error::Limit);
     }
     timeout(budget.deadline, async {
         let session = Session::connect(stream, Some(&TARGET), limits).await?;
-        collect(session, budget).await
+        collect(session, include_email, budget).await
     })
     .await
     .map_err(|_| Error::Timeout)?

@@ -1,14 +1,60 @@
-# Arch CLI preview
+# Arch CLI and Classic desktop previews
 
 For local testing from an authenticated checkout only. Run `cargo fetch --locked`
 in the repository before an offline build. With base-devel, Python 3.11+, Rust and Cargo,
-OpenSSL, D-Bus, BlueZ and systemd available, run `makepkg` as a normal user
-from `packaging/arch`. Install both resulting packages together with
-`pacman -U` as administrator. The CLI requires its matching daemon build.
+OpenSSL, D-Bus, BlueZ, GTK 4.14 or newer and systemd available, run `makepkg` as a normal user
+from `packaging/arch`. Install `tuxt-daemon` and either or both of
+`tuxt-cli` and `tuxt-gui` together with `pacman -U` as administrator. Both clients
+require the matching daemon build. Only the GUI package requires GTK at runtime.
+The GUI installs a Tuxt Messenger launcher, an original MPL-2.0 penguin icon
+and a D-Bus activation service under the ID `org.tuxt.Messenger`.
 The recipe uses the working tree, including local changes. Do not publish
 these artifacts as a release.
 
-## First use and service lifecycle
+## Classic desktop setup
+
+Install the matching daemon and GUI. Open Tuxt Messenger, start the user service
+and set up encrypted history with an unlocked Secret Service on first use.
+For an existing history, unlock the original keyring. Starting the ordinary
+service can resume previously authorized work. Use Phone and settings to
+choose a saved phone, review the outbox before connecting or enable startup
+at login. Pairing needs a running desktop Bluetooth agent. Check the device
+and matching codes privately, allow notifications on the phone and enable
+optional contact sharing separately. Do not reuse a lost bond for another
+phone. Closing the window leaves the daemon running.
+
+If the daemon stops, leave the GUI open. It hides the conversation and
+checks for the local service again after 250 milliseconds, doubling the
+delay up to five seconds. When the same phone and selection revision
+return, the conversation reopens automatically. The GUI does not start
+the service or retry a submission during these checks. Unlock a locked
+history explicitly. If a draft shows a save conflict, copy your edits
+before reloading it.
+
+Ctrl+F searches, Ctrl+N opens a direct conversation and F8 focuses a draft.
+Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY` or `TUXT_COMPOSE_KEY` to a GTK
+accelerator such as `<Control>g` or `F9`. With `TUXT_VIM=1`, j and k move
+between focused conversation buttons and / focuses search. Enter in the
+editor never sends. Confirm the destination before authorizing one submission.
+Queue can dispatch immediately. Review an uncertain outcome on the phone
+and through the receipt control. Never retry it automatically.
+
+## Classic appearance
+
+Open Tuxt Messenger from the desktop launcher. The optional `TUXT_THEME`
+environment variable accepts `auto` (default), `omarchy`, `system`, `light`,
+`dark` or an absolute path to a custom palette. Auto and Omarchy read
+`~/.local/state/omarchy/current/theme/colors.toml` and use native GTK
+appearance when no valid palette is available at startup. A valid file
+uses quoted six-digit hex colors beginning with `#` for `background`,
+`foreground` and `accent`. Optional roles include `incoming`, `outgoing`,
+`outgoing_text`, `sidebar`, `selection`, `muted` and `focus`. Directory
+replacements and edits trigger reloading. Invalid updates retain the
+previous valid palette. Set `TUXT_FONT` to a GTK font description such as
+`Monospace 12` to override system type, or `TUXT_DENSITY=compact` for
+smaller bubble and sidebar padding. No theme hooks or daemon access are required.
+
+## CLI setup and service lifecycle
 
 Use an unprivileged desktop session with Secret Service, such as GNOME
 Keyring. The packages install a user unit without activating it globally.
@@ -27,10 +73,10 @@ separately. Never reset history or recreate the key to fix a startup error.
 - Use `tuxt pause` before maintenance to prevent connection recovery.
   Review queued actions before resuming. Never retry uncertain submissions.
 - Stop the service before upgrading. Preserve the private encrypted data
-  directory and original Secret Service key. Install the matching pair,
+  directory and original Secret Service key. Install all matching packages,
   reload the user manager and start the daemon. Opening history can upgrade
   its schema. Older releases cannot open newer schemas.
-- Before removing both packages disable and stop the unit, then reload the
+- Before removing the daemon and clients disable and stop the unit, then reload the
   user manager after removal. User data, keys and Bluetooth bonds remain.
   Reinstallation can use the same history. Never run setup over it.
 
@@ -59,7 +105,7 @@ python3 -I -B tests/attribution.py --test
 python3 -I -B tests/attribution.py --output target/notices --strict
 ```
 
-The second command writes `tuxt.txt`, `tuxtd.txt` and `inventory.json`
+The second command writes `tuxt.txt`, `tuxtd.txt`, `tuxt-gui.txt` and `inventory.json`
 before exiting with status 1 for outstanding review items. The preview
 build also enforces `--strict`. The inventory records declared licenses, versions,
 source identifiers, file hashes and review items. The generator uses
@@ -88,10 +134,10 @@ Changes to those inputs require fresh review.
 
 The production provider uses [Tuxt SDP](bluetooth.md#service-discovery).
 The M0 and M1 research tools still use `bluesdp` and are excluded from
-both packages. Neither the workspace lockfile nor the research tools
+all three packages. Neither the workspace lockfile nor the research tools
 should be used to infer the production attribution graph. The upstream
 copyright notice for that research dependency remains unresolved.
-CI checks the daemon dependency tree and tests both inventories.
+CI checks the daemon dependency tree and tests all three inventories.
 
 The packaging test also checks the installed SQLCipher notice byte for
 byte against the locked native source.
@@ -99,10 +145,10 @@ byte against the locked native source.
 ## Local verification
 
 Run the isolated debug staging test with `python3 -I -B tests/packaging.py`
-after building both binaries. The readiness check times out before setup
+after building all three debug binaries. Install `desktop-file-utils` for launcher validation. The readiness check times out before setup
 when the daemon stalls. Setup itself runs once.
 
-On Arch, build the two archives with makepkg. The recipe disables GCC
+On Arch, build the three archives with makepkg. The recipe disables GCC
 link-time optimization to keep the bundled SQLCipher objects linkable by
 rust-lld. Supply trusted local archive paths in place of the variables
 below. Run the first command for a clean install or the second to exercise
@@ -111,9 +157,15 @@ device selection, drafts and delayed queue support. Both paths need
 GNOME Keyring and the D-Bus command-line tools.
 
 ```sh
-python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli"
+python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli" --gui "$gui"
 python3 -I -B tests/arch_lifecycle.py "$daemon" "$cli" --previous "$old_daemon" "$old_cli"
 ```
+
+The optional `--gui` archive requires Sway with a headless backend.
+The test installs and reinstalls the matching GUI alongside the CLI,
+checks desktop files and notices against the checkout, removes the CLI,
+maps the GUI in an isolated desktop, removes it and restores the CLI.
+Omit the option for a daemon and CLI test without GTK at runtime.
 
 Run the lifecycle test from the matching source checkout with the locked
 Linux dependency cache available offline. The test compares the installed
@@ -172,6 +224,10 @@ restart and keep the outbox empty and the route paused. No pairing,
 phone access or host login is involved. M2 requires a live connection
 before binding a route, so populated migrations are covered separately
 in the [storage tests](storage.md).
+
+For the M4 same-schema upgrade check use the M3 merge `2bbcc84` at
+`0.1.0-3` as the previous pair and all three `0.1.0-4` archives as the
+current preview. The following earlier procedure describes M3 evidence.
 
 For a same-schema upgrade across different builds, use an unmodified
 `d51a5d4` export for the previous pair at `0.1.0-2`. Run the

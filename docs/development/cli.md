@@ -93,7 +93,23 @@ advance the cursor only after handling the change. On `expired`, obtain a new
 snapshot. On authorization loss stop reading. The CLI emits one JSON object per
 event and exits on errors. It does not persist cursors.
 
-The sibling CLI is the default and sole sender.
+The [M4 daemon](daemon.md#m4-daemon-decisions) also authorizes the
+sibling GUI. The two clients share local request identities and receipts.
+GUI-only SDK additions to v2 require a matching daemon build.
+
+- `messages.history` takes the selection revision, an optional address,
+  offset and optional sequence. Without an address it lists conversations.
+  An exact address selects direct history and excludes ambiguous rows.
+  Use the returned sequence and cumulative row count for subsequent pages.
+  Reload from zero on expiry. Keep ambiguous and group rows isolated by ID.
+- `drafts.list` takes the selection revision and returns up to 100 active
+  recipients plus a truncation flag. Fetch each draft by revision before
+  editing. Deleted drafts retain their revision but disappear from this list.
+- `devices.discover` takes a scan flag. `devices.cancel_pair` takes the
+  current selection revision on a separate socket. Neither grants consent
+  to connect or submit.
+
+
 Client-side checks complement daemon authorization. A matching UID cannot
 isolate applications from hostile same-user code. Review the [optional read-only grant](m3-checkpoints.md#desktop-and-access).
 

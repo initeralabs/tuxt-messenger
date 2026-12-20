@@ -21,6 +21,7 @@ Decisions 001–014 date from the initial design on 2026-12-18. Decision 015 rec
 | 013 | Initial permissive licensing proposal (superseded by 014) | Allowed closed distribution of changes to Tuxt itself. |
 | 014 | [MPL-2.0](../../LICENSE) without a CLA | Keep distributed improvements to covered files available to recipients while allowing commercial extensions in separate files. The same terms apply to maintainers and other users. This replaces 013 before the first release. |
 | 015 | [GTK4 with Rust bindings for M4](toolkit-preview.md#decision-015) | The GTK4 fixture exposed accessible controls, focus and status events and handled Hangul composition. Keep GTK dependencies confined to the desktop frontend. |
+| 016 | [Trusted GUI and scoped desktop sessions](../development/m4.md#decision-016--gui-identity-and-state-ownership) | Extend sibling authorization to the v2 GUI. Keep Bluetooth and storage in the daemon and bind activation to the selected revision. |
 
 ## Still open
 

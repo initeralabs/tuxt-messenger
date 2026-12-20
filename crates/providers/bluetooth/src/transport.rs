@@ -353,12 +353,31 @@ async fn listen(
     }
 }
 
-pub(super) async fn contacts(phone: Address) -> Result<Vec<(String, String)>> {
+pub(super) async fn contacts(phone: Address, include_email: bool) -> Result<Vec<(String, String)>> {
     let stream = open_secure(phone, Service::Pbap).await.map_err(|_| Error)?;
-    let snapshot = tuxt_pbap::pull(stream, Limits::default(), Default::default())
-        .await
-        .map_err(|_| Error)?;
+    let snapshot =
+        tuxt_pbap::pull_selected(stream, Limits::default(), Default::default(), include_email)
+            .await
+            .map_err(|_| Error)?;
     expand(snapshot)
+}
+
+// Normalize visual separators only on explicit international contact numbers.
+// Never infer a country, strip extensions or rewrite MAP message destinations.
+fn contact_number(address: String) -> String {
+    let text = address.trim();
+    if !text.starts_with('+') || text.contains("(0)") {
+        return address;
+    }
+    let compact: String = text
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.' | '\u{a0}' | '\u{202f}'))
+        .collect();
+    if tuxt_core::individual_address(&compact) {
+        compact
+    } else {
+        address
+    }
 }
 
 pub(super) fn expand(snapshot: tuxt_pbap::Snapshot) -> Result<Vec<(String, String)>> {
@@ -382,6 +401,12 @@ pub(super) fn expand(snapshot: tuxt_pbap::Snapshot) -> Result<Vec<(String, Strin
             .phones
             .into_iter()
             .filter(|a| a.bytes().any(|b| b.is_ascii_digit()))
+            .map(contact_number)
+            .chain(
+                card.emails
+                    .into_iter()
+                    .filter(|a| a.contains('@') && tuxt_core::individual_address(a)),
+            )
         {
             if name.len() > 2048
                 || address.len() > 512
@@ -399,6 +424,25 @@ pub(super) fn expand(snapshot: tuxt_pbap::Snapshot) -> Result<Vec<(String, Strin
     if rows.is_empty() {
         return Err(Error);
     }
+    // Multiple cards may share an address, including after removing
+    // international dialing separators. Never choose an arbitrary name.
+    let mut labels = std::collections::HashMap::new();
+    for (name, address) in &rows {
+        labels
+            .entry(address.as_str())
+            .and_modify(|label| {
+                if *label != Some(name.as_str()) {
+                    *label = None;
+                }
+            })
+            .or_insert(Some(name.as_str()));
+    }
+    let conflicts: std::collections::HashSet<_> = labels
+        .into_iter()
+        .filter(|(_, label)| label.is_none())
+        .map(|(a, _)| a.to_owned())
+        .collect();
+    rows.retain(|(_, address)| !conflicts.contains(address));
     Ok(rows)
 }
 

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from headless import contains, process
 
 
-def run(root, name, binary):
+def run(root, name, binary, *arguments, commit="space"):
     bus = root / "bus"
     config = root / "bus.conf"
     config.write_text(f"""<busconfig>
@@ -79,7 +79,7 @@ Name=hangul
                 time.sleep(0.1)
             else:
                 raise RuntimeError("Private Fcitx unavailable")
-            with process(env, binary) as app:
+            with process(env, binary, *arguments) as app:
                 for _ in range(100):
                     if contains(json.loads(command("swaymsg", "-t", "get_tree", "-r")), app.pid):
                         break
@@ -99,7 +99,7 @@ Name=hangul
                 time.sleep(0.3)
                 active = command("fcitx5-remote", "-n").strip() == b"hangul"
                 command("wtype", "-s", "200", "-k", "r", "-s", "200", "-k", "k",
-                        "-s", "200", "-k", "space", "-s", "300")
+                        "-s", "200", "-k", commit, "-s", "300")
                 value = copy_selection()
                 passed = value == "가".encode()
                 print(name, "plain", True, "hangul_active", active, "composed", passed,
@@ -108,6 +108,9 @@ Name=hangul
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            sys.exit(not run(Path(directory), "Classic", sys.argv[1], "--demo", commit="Return"))
     if len(sys.argv) != 3:
         raise SystemExit("Supply synthetic GTK4 and Iced preview binaries")
     results = []
