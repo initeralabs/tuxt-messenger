@@ -90,6 +90,15 @@ def run(root, binaries):
     def cli(*args, payload=b""):
         return json.loads(command(binaries / "tuxt", *args, payload=payload))
 
+    def verify_paused(ring, revision):
+        status = cli("status")
+        if ring.poll() is not None:
+            raise RuntimeError(f"Private keyring exited unexpectedly ({ring.returncode})")
+        if status.get("locked") is not False:
+            raise RuntimeError("Expected unlocked history while verifying the paused route")
+        if status.get("paused") is not True or status.get("revision") != revision:
+            raise RuntimeError("Expected the same paused device selection")
+
     recipient = secrets.token_hex(6) + "@example.invalid"
     draft = secrets.token_hex(12) + "\n" + secrets.token_hex(12)
 
@@ -140,7 +149,7 @@ def run(root, binaries):
                 # A saved synthetic route stays paused. Never pair, resume or submit.
                 device = cli("save-device", payload=secrets.token_bytes(6).hex(":").encode())
                 result = cli("select-device", "--revision", "0", payload=device["device_id"].encode())
-                assert cli("status")["paused"]
+                verify_paused(ring, result["revision"])
                 edit = dict(recipient=recipient, text=draft, revision=result["revision"], draft_revision=0)
                 cli("update-draft", "--stdin", payload=json.dumps(edit).encode())
                 with running(env, binaries / "tuxt-gui") as app:
@@ -152,7 +161,7 @@ def run(root, binaries):
                     time.sleep(1)  # Miss more than one retry. No manual Refresh.
                     with running(env, binaries / "tuxtd", drain=25):
                         inspect(app, "draft")
-                        assert cli("status")["paused"]
+                        verify_paused(ring, result["revision"])
                         saved = cli("draft", "--revision", str(result["revision"]), payload=recipient.encode())
                         assert saved["draft_revision"] == 1 and saved["text"] == draft
                     inspect(app, "outage")

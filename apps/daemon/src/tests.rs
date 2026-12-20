@@ -37,6 +37,9 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 pub(crate) struct Fake {
     key: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    checks: AtomicUsize,
+    active_checks: AtomicUsize,
+    peak_checks: AtomicUsize,
     locked: AtomicBool,
     status: Mutex<Status>,
     connects: AtomicUsize,
@@ -60,6 +63,13 @@ pub(crate) struct Fake {
 #[async_trait]
 impl Vault for Fake {
     async fn fetch(&self, mode: Mode, _interactive: bool) -> tuxt_storage::Result<Key> {
+        if matches!(mode, Mode::Existing) {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            let active = self.active_checks.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_checks.fetch_max(active, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            self.active_checks.fetch_sub(1, Ordering::SeqCst);
+        }
         if self.locked.load(Ordering::Acquire) {
             return Err(tuxt_storage::Error::Locked);
         }
@@ -300,6 +310,31 @@ async fn two_clients_restart_offline_replay_and_cached_search() {
         Err(Error::Expired)
     ));
     assert_eq!(fake.attempts.load(Ordering::SeqCst), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn overlapping_clients_each_revalidate_the_vault_in_turn() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let before = fake.checks.load(Ordering::SeqCst);
+    let read = || async {
+        server
+            .service
+            .handle(
+                Method::Status,
+                &server.policy,
+                &mut crate::service::Session::default(),
+            )
+            .await
+            .unwrap()
+    };
+    let (a, b) = tokio::join!(read(), read());
+    assert!(a["locked"] == false && b["locked"] == false);
+    assert_eq!(fake.checks.load(Ordering::SeqCst), before + 2);
+    assert_eq!(fake.peak_checks.load(Ordering::SeqCst), 1);
     server.stop().await;
 }
 

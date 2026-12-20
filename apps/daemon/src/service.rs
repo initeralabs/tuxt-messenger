@@ -53,6 +53,7 @@ pub struct Service {
     desktop: notifications::Desktop,
     dir: PathBuf,
     vault: Arc<dyn Vault>,
+    vault_check: Mutex<()>,
     phone: Arc<dyn Phone>,
     history: RwLock<Option<(Store, [u8; 32])>>,
     locked: AtomicBool,
@@ -71,6 +72,7 @@ impl Service {
             desktop: notifications::Desktop::new(&dir),
             dir,
             vault,
+            vault_check: Mutex::new(()),
             phone,
             history: RwLock::new(None),
             locked: AtomicBool::new(true),
@@ -144,6 +146,9 @@ impl Service {
     }
 
     async fn check(&self, expected: &[u8; 32]) -> Result<(), Error> {
+        // Concurrent clients can otherwise open overlapping Secret Service
+        // sessions. Serialize checks, never cache a successful key lookup.
+        let _guard = self.vault_check.lock().await;
         if self.locked.load(Ordering::Acquire) {
             return Err(Error::Locked);
         }
