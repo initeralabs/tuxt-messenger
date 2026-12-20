@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Synthetic phone. Only --installed posts a real generic desktop alert.
+# Synthetic phone. Only --rehearse stays off the desktop bus.
 set -euo pipefail
 [[ -z ${CI:-} && $UID != 0 && $# == 1 ]] || exit 2
-case $1 in --rehearse|--installed) ;; *) exit 2 ;; esac
+case $1 in --rehearse|--installed|--history|--locked) ;; *) exit 2 ;; esac
 cd "$(dirname "$0")/.."
 testbin=$(cargo test --locked -p tuxtd --no-run --message-format=json |
     python3 -I -c 'import json,sys
@@ -12,16 +12,45 @@ print(path)')
 exec systemd-run --user --quiet --wait --collect --pipe --working-directory="$PWD" \
     -p RestrictAddressFamilies=AF_UNIX -p LimitCORE=0 -p MemorySwapMax=0 \
     -p NoNewPrivileges=yes -p UMask=0077 /usr/bin/python3 -I -B - "$1" "$testbin" <<'PY'
-import os, sys, tempfile, subprocess, re
+import os, sys, tempfile, subprocess, re, time
 from pathlib import Path
 from contextlib import ExitStack
 sys.path[:0] = [str(Path(d).resolve()) for d in ("tests","tools")]
 from desktop import running, wait_for
 from m3_private import environment, require, restricted, swap_disabled
 
-def run(root, stack):
+def locked():
+    status = subprocess.run(["/usr/bin/omarchy-hyprland-session-locked"], timeout=3,
+                            capture_output=True).returncode
+    require(status in (0, 1))
+    return status == 0
+
+def privacy_check(root, child, mode):
+    deadline = time.monotonic() + 35
+    while not (root/"ready").exists():
+        require(child.poll() is None and time.monotonic() < deadline)
+        time.sleep(0.1)
+    require(not locked())
+    expected = mode == "locked"
+    if expected:
+        print("privacy=lock_now", flush=True)
+        deadline = time.monotonic() + 130
+        while not locked():
+            require(child.poll() is None and time.monotonic() < deadline)
+            time.sleep(0.5)
+        time.sleep(3)
+    else:
+        print("privacy=alert_in_eight_seconds", flush=True)
+        time.sleep(8)
+    require(locked() == expected)
+    (root/"submit").touch()
+    wait_for(child, (root/"submitted").exists)
+    require(locked() == expected)
+    print("privacy=generic_submitted", flush=True)
+
+def run(root, stack, mode):
     require(restricted() and swap_disabled())
-    visible = sys.argv[1] == "--installed"
+    visible = sys.argv[1] != "--rehearse"
     env = dict(environment(root), GTK_A11Y="none", GDK_BACKEND="wayland",
                GSK_RENDERER="cairo", GSETTINGS_BACKEND="memory", LANG="C.UTF-8")
     name = "org.tuxt.Messenger.service"
@@ -59,7 +88,14 @@ def run(root, stack):
     if visible:
         env["TUXT_ROUTING_ALERT"] = os.environ["DBUS_SESSION_BUS_ADDRESS"]
         print("routing_alert=ready",flush=True)
-    result = subprocess.run([sys.argv[2],"operator_gui_routing","--ignored"],env=env,
+    env["TUXT_ROUTING_PRIVACY"] = mode
+    args = [sys.argv[2],"operator_gui_routing","--ignored"]
+    if visible and mode:
+        with running(env, *args, capture=True) as child:
+            privacy_check(root, child, mode)
+            require(child.wait(timeout=25) == 0 and b"1 passed" in child.stdout.read())
+        return
+    result = subprocess.run(args,env=env,
                             capture_output=True,timeout=55)
     if result.returncode:
         for line in re.findall(rb"notifications/tests.rs:(\d+)",result.stdout+result.stderr):
@@ -67,8 +103,11 @@ def run(root, stack):
     require(result.returncode==0 and b"1 passed" in result.stdout)
 
 try:
-    with tempfile.TemporaryDirectory(prefix="tuxt-check-", dir="/dev/shm") as d, ExitStack() as stack:
-        run(Path(d),stack)
+    modes = {"--rehearse": ("", "history", "locked"), "--installed": ("",),
+             "--history": ("history",), "--locked": ("locked",)}
+    for mode in modes[sys.argv[1]]:
+        with tempfile.TemporaryDirectory(prefix="tuxt-check-", dir="/dev/shm") as d, ExitStack() as stack:
+            run(Path(d),stack,mode)
 except Exception:
     print("routing=incomplete")
     sys.exit(1)

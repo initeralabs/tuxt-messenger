@@ -60,9 +60,38 @@ private input and output off chat and command lines.
   retest passed MAP, MNS, empty inbox synchronization and normal shutdown.
   Preserve the spare’s bond. First-run composer timing, spoken confirmation
   and other [independent checks](m4.md#remaining-independent-acceptance)
-  remain open. Installed theme changes require
-  consent. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
-  passed on a private activation bus with synthetic threads. Notification
-  history and lock transitions with the installed client remain open.
-  Keep clean-account packaging and release
-  evidence separate from these development builds.
+  remain open.
+- [Orca](../research/hardware.md#m4-orca-and-keyboard-check) and
+  [installed theme switching](../research/hardware.md#m4-installed-omarchy-themes)
+  passed with synthetic data. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
+  passed on a private activation bus with synthetic threads. [Installed notification history
+  and lock privacy](../research/hardware.md#m4-installed-notification-privacy)
+  passed on Omarchy with synthetic alerts. Live phone routing into the
+  installed GUI remains open.
+- [Clean-account Arch validation](m4.md#isolated-arch-account) passed for
+  clean install, M3 upgrade, reinstall and removal with a disposable user
+  and synthetic history. The systemd hook skipped live manager reload.
+  Repeat on the final release candidate. See the separate PAM login results below.
+
+## Login validation results
+
+The [installed PAM login check](m4.md#ordinary-user-service-on-a-disposable-login)
+passed with a synthetic draft on a locked disposable account. Automatic
+startup and explicit restart preserved the paused route and empty outbox.
+The first keyring helper delayed logout. After a failed keyring readiness
+check, the runner switched to one foreground helper. The next cold login
+reopened the original draft and disabling startup kept the service inactive
+on the following login.
+
+Cleanup was verified. The test user, group, home, runtime, packages, unit,
+launcher and activation files were absent. No Tuxt process remained.
+At the time of the login check, formatting, strict Clippy, the three debug builds and 248 locked workspace
+tests passed. The GTK interaction test and two operator tests ran separately on isolated desktops.
+
+Two [headless graphical password logins](m4.md#headless-graphical-password-login)
+passed using Omarchy's PAM policy and installed packages. The keyring and
+history opened automatically and GTK displayed the saved synthetic draft.
+The preparation probe now waits for the keyring's bus name before its
+first collection query. The temporary user, home and packages were removed.
+The visible greeter, passwordless sign-in and ordinary service operation
+with a live phone remain separate checks.

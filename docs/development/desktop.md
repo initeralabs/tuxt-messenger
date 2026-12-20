@@ -18,7 +18,7 @@ When the GUI binary is installed alongside the daemon, a transient notification 
 
 ## Evidence
 
-Run `cargo test --locked -p tuxtd notifications` and `cargo test --locked -p tuxtd desktop`. A private D-Bus simulates lock transitions, notification payloads and a click opening a test application. Session tests exercise expiry, device changes, preference persistence and receipt of a synthetic live observation after client exit. Real compositor activation, screen locks, notification history and a phone receiving while the GUI is closed need separate validation.
+Run `cargo test --locked -p tuxtd notifications` and `cargo test --locked -p tuxtd desktop`. A private D-Bus simulates lock transitions, notification payloads and a click opening a test application. Session tests exercise expiry, device changes, preference persistence and receipt of a synthetic live observation after client exit. See the [installed routing](../research/hardware.md#m4-installed-notification-routing), [lock and history](../research/hardware.md#m4-installed-notification-privacy) and [background receipt](../research/hardware.md#m4-background-receipt-and-offline-search) checks for separate desktop and phone evidence.
 
 After building the three debug binaries, run `/usr/bin/python3 -I -B tests/gui_desktop.py` with Sway, AT-SPI, Python GObject bindings, D-Bus and GNOME Keyring installed. This uses disposable session and accessibility buses, a temporary home, headless Sway and no system bus. The test activates GTK setup through AT-SPI, closes the application, creates an offline synthetic draft through the CLI, reopens it in GTK and verifies loss of keyring access clears the destination and draft. This integration test does not verify speech output or physical keyboard behavior.
 
@@ -53,3 +53,29 @@ bus uses a copy of the installed D-Bus service file to start the installed
 GUI. The test window may close automatically. Do not send or queue.
 An expired alert needs separate approval for another run. This checks
 click routing independently of live phone receipt and notification history.
+
+## Installed notification history and lock privacy
+
+Rehearse all three modes with `bash tools/m4-routing.bash --rehearse`.
+The two privacy cases activate a synthetic thread on the private bus
+before testing the notification payload. They use the daemon test binary
+with a fake phone and the production notification function. The installed
+GUI must report the expected thread active. Only the lock query and
+notification use the real desktop bus. Keep the regular service stopped.
+
+On a private Omarchy desktop, obtain permission for each alert. Inspect
+history locally before and after each check (Super+Shift+Alt+Comma by
+default). Never copy the history into test output. Leave alerts untouched.
+
+- Run `bash tools/m4-routing.bash --history` for one Private alert.
+  After it expires, check whether history omitted it or kept a generic
+  entry. The desktop decides whether to honor the transient hint.
+- Run `bash tools/m4-routing.bash --locked`. Wait for
+  `privacy=lock_now`, lock normally for 20 seconds and unlock privately.
+  The runner checks the compositor before and after submitting one alert
+  in full preview mode. It fails if the screensaver reports unlocked or
+  the daemon loads a preview. Record lock-screen visibility and history
+  separately. An unavailable screensaver API exercises the safe fallback.
+
+The runner does not read or clear desktop history. These checks cannot
+establish what happens to a preview handed to the desktop before locking.

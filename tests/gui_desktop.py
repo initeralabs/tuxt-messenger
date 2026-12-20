@@ -57,7 +57,7 @@ def probe(pid, step):
     Atspi.exit()
 
 
-def run(root, binaries):
+def run(root, binaries, *, migration=None):
     helpers = runpy.run_path(str(Path(__file__).with_name("desktop.py")))
     running, wait_for = helpers["running"], helpers["wait_for"]
     registry = next(p for p in (Path("/usr/lib/at-spi2-registryd"),
@@ -101,6 +101,12 @@ def run(root, binaries):
 
     recipient = secrets.token_hex(6) + "@example.invalid"
     draft = secrets.token_hex(12) + "\n" + secrets.token_hex(12)
+    password = secrets.token_hex(32)
+    if migration is not None:
+        # Only the disposable account's data and keyring persist across
+        # transactions. Each login gets new sockets and desktop processes.
+        home, password, recipient, draft = migration
+        env.update(HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"))
 
     def inspect(app, step):
         deadline = time.monotonic() + 20
@@ -135,13 +141,23 @@ def run(root, binaries):
         with (running(env, "sway", "-c", config) as sway, running(env, registry) as reg,
               running(env, "gnome-keyring-daemon", "--foreground", "--unlock",
                       "--components=secrets", f"--control-directory={control}",
-                      secret=secrets.token_hex(32).encode()) as ring):
+                      secret=password.encode()) as ring):
             wait_for(sway, lambda: any(p.is_socket() for p in root.glob("wayland-*")))
             env["WAYLAND_DISPLAY"] = next(p.name for p in root.glob("wayland-*") if p.is_socket())
             wait_for(reg, lambda: owns("org.a11y.atspi.Registry", env["AT_SPI_BUS_ADDRESS"]))
             wait_for(ring, lambda: owns("org.freedesktop.secrets", env["DBUS_SESSION_BUS_ADDRESS"]))
             with running(env, binaries / "tuxtd") as service:
                 wait_for(service, (root / "tuxt/tuxt.sock").exists)
+                if migration is not None:
+                    revision = cli("status")["revision"]
+                    verify_paused(ring, revision)
+                    with running(env, binaries / "tuxt-gui") as app:
+                        inspect(app, "open")
+                        inspect(app, "draft")
+                    saved = cli("draft", "--revision", str(revision), payload=recipient.encode())
+                    assert saved["draft_revision"] == 1 and saved["text"] == draft
+                    assert not cli("outbox", "--revision", str(revision))["rows"]
+                    return
                 assert cli("status")["locked"]
                 with running(env, binaries / "tuxt-gui") as app:
                     inspect(app, "setup")

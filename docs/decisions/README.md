@@ -27,5 +27,5 @@ Decisions 001–014 date from the initial design on 2026-12-18. Decision 015 rec
 
 - **M1** tests the [M0 observations](../research/m0.md) against the simulator and reusable protocols. Handle lifetime, inbox retention, routing and device coverage remain [open](../research/hardware.md).
 - **M2–M3** define the final wire schema, grant mechanism, database recovery options and event retention. See [privacy](../architecture/privacy.md).
-- **M4** verify [desktop accessibility](toolkit-accessibility.md) with spoken output and physical input. Finish icon artwork after size and contrast tests.
+- **M4** verify [desktop accessibility](toolkit-accessibility.md) with spoken output and physical input. Check the [app icon](../product/design.md#app-icon) at launcher and notification sizes on light and dark desktops.
 - **Later** choose a provider only after establishing a reliable group send path and reviewing account, licensing and operational implications.

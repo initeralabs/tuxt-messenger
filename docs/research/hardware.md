@@ -219,6 +219,29 @@ notification action with a fake phone. No physical message, normal
 login service or desktop notification history was tested. After removal
 the packages, launcher and service were absent and no Tuxt process remained.
 
+## M4 installed notification privacy
+
+On 2026-12-19 the [routing runner](../../tools/m4-routing.bash) passed
+isolated click, Private and locked full-preview rehearsals. The physical
+desktop checks used the rebuilt 0.1.0-4 installed GUI on a private
+activation bus, a test daemon with synthetic threads and the real
+Omarchy notification server. The GUI reported the intended thread active
+before each test. The harness invoked the production notification
+function directly, independent of live receipt and focus suppression.
+
+- Unlocked, the operator saw one generic Private popup and no new Tuxt
+  history entry after expiry.
+- With full previews requested, the compositor confirmed lock before
+  and after submission. The daemon submitted a generic alert without
+  loading content. The operator saw no Tuxt alert while locked, no delayed
+  popup after unlock and no new Tuxt history entry.
+
+The operator inspected history privately. This covers the locked fallback
+including an unavailable screensaver API. It does not establish that a
+previously disclosed preview can be recalled. All three packages were
+removed. No test processes, temporary runtime directories, launcher or
+service file remained.
+
 ## M4 private desktop with synthetic data
 
 On 2026-12-19 the operator used [the demo launcher](../../tools/m4-desktop.bash)
@@ -239,14 +262,40 @@ consumed once. An initial lock check timed out before notification.
 With the Omarchy compositor lock confirmed before and after the call,
 the full preview path submitted a generic alert without loading content.
 The operator saw no Tuxt alert while locked. This covers conservative
-fallback, including an unavailable screensaver service. Real phone notification routing into an installed GUI and
-notification history remain separate checks.
+fallback, including an unavailable screensaver service. Real phone notification routing into an installed GUI remains a separate check.
+See the later [installed history check](#m4-installed-notification-privacy).
 
 With separate explicit authorization, the operator queued and cancelled
 one generated draft on an isolated desktop using the real GUI and daemon.
 The runner observed queued then cancelled and verified a paused empty
 outbox after exit. Bluetooth sockets and the system bus were unavailable.
 No phone dispatch or reconnect was exercised by this cancellation check.
+
+## M4 installed Omarchy themes
+
+On 2026-12-19 the same synthetic preview window followed Tokyo Night →
+Lupine → Tokyo Night on the physical desktop in automatic mode. The
+operator confirmed readable text, controls and caret, the same selected
+thread and top visible line, and continued typing in the multiline draft
+without refocusing after each switch. The wallpaper stayed unchanged.
+The original link, image contents, dark palette and GTK dark preference
+were verified after restoration. Omarchy reported browser and boot splash
+warnings on the light switch. Those surfaces are outside the Tuxt check.
+No daemon, phone or personal history was involved.
+
+For a repeat, run `bash tools/m4-theme-cycle.bash --rehearse` first.
+The fixture uses temporary files only. With fresh desktop-wide consent,
+start `TUXT_THEME=auto bash tools/m4-desktop.bash`, prepare a scrolled
+thread and draft, then run `bash tools/m4-theme-cycle.bash --live` in a
+separate terminal. This requires stock Tokyo Night and a matching packaged
+wallpaper. The runner pins the identical image while Omarchy replaces the
+theme directory. Leave theme and wallpaper settings alone during the check.
+Press Enter in the terminal to restore, or wait five minutes. Verify both
+directions before closing the demo. If a remembered wallpaper choice changes
+during the wait, the runner preserves the edit and reports
+`preferences=changed backup=retained` with exit status 3. Inspect the original
+choice privately in the run's `~/.local/state/omarchy/.tuxt-theme.*` directory
+before deciding whether to restore it.
 
 ## M4 shared contacts on the existing bond
 
