@@ -33,8 +33,10 @@ impl Service {
         self.check(tag).await?;
         let registry = store.registry().await.map_err(storage)?;
         session.validate(&registry, &method)?;
-        let Method::PairInteractive { revision, locator } = method else {
-            return Err(Error::Invalid);
+        let (revision, locator, new_only) = match method {
+            Method::PairNew { revision, locator } => (revision, locator, true),
+            Method::PairInteractive { revision, locator } => (revision, locator, false),
+            _ => return Err(Error::Invalid),
         };
         let route = store
             .connection_route()
@@ -59,32 +61,42 @@ impl Service {
                 biased;
                 _ = peer.stop.changed() => Err(Error::Unavailable),
                 result = &mut monitor => result,
-                opened = timeout(Duration::from_secs(105), self.phone.interactive(&route, prompt)) => {
+                opened = timeout(Duration::from_secs(105), self.phone.interactive(&route, prompt, new_only)) => {
                     match opened {
                         // As with CLI pairing, preserve the provider's pending MNS
                         // advertisement after a failed MAP handshake.
                         Ok(Err(error)) => return Err(error),
                         Err(_) => Err(Error::Expired),
-                        Ok(Ok(())) => tokio::select! {
+                        Ok(Ok(outcome)) => tokio::select! {
                             biased;
                             _ = peer.stop.changed() => Err(Error::Unavailable),
                             result = &mut monitor => result,
-                            checked = self.check(tag) => checked,
+                            checked = self.check(tag) => checked.map(|()| outcome),
                         },
                     }
                 }
             }
         };
-        let result = result.and_then(|()| {
+        let result = result.and_then(|outcome| {
             if self.stopping.load(Ordering::Acquire) || !peer.policy.pairing_allowed(peer.stream) {
                 Err(Error::Forbidden)
             } else {
-                Ok(())
+                Ok(outcome)
             }
         });
-        if let Err(error) = result {
-            let _ = self.phone.disconnect().await;
-            return Err(error);
+        match result {
+            Err(error) => {
+                let _ = self.phone.disconnect().await;
+                return Err(error);
+            }
+            Ok(tuxt_bluetooth::PairOutcome::PairedPaused) => {
+                return Ok(json!({"revision":revision,"paired_paused":true}));
+            }
+            Ok(tuxt_bluetooth::PairOutcome::Connected) if new_only => {
+                let _ = self.phone.disconnect().await;
+                return Err(Error::Invalid);
+            }
+            Ok(tuxt_bluetooth::PairOutcome::Connected) => {}
         }
         // The commit point. Losing the final response can leave a live link.
         self.finish_open(store, route.scope).await?;
@@ -99,7 +111,7 @@ impl Service {
         revision: i64,
         tag: &[u8; 32],
         incoming: oneshot::Receiver<Confirmation>,
-    ) -> Result<(), Error> {
+    ) -> Result<tuxt_bluetooth::PairOutcome, Error> {
         // EOF and unsolicited input both invalidate a pending attempt.
         let incoming = tokio::select! {
             biased;

@@ -4,37 +4,48 @@ import socket
 import sys
 
 
-def prompt(channel, fixture):
+def prompt(channel, fixture, mode="spare"):
     import gi
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gtk, GLib
     loop = GLib.MainLoop()
-    window = Gtk.Window(title="Tuxt · Verify spare iPhone")
+    confirm = mode == "permission"
+    window = Gtk.Window(title={"spare": "Tuxt · Verify spare iPhone", "target": "Tuxt · Identify test iPhone",
+                               "permission": "Tuxt · Permission setup"}[mode])
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
     for side in ("top", "bottom", "start", "end"):
         getattr(box, "set_margin_"+side)(20)
     window.set_child(box)
-    box.append(Gtk.Label(label="Type the spare’s Bluetooth address with colons.\nSettings → General → About → Bluetooth"))
-    entry = Gtk.PasswordEntry()
-    entry.set_show_peek_icon(False)
-    box.append(entry)
-    verify = Gtk.Button(label="Verify existing bond")
+    if confirm:
+        box.append(Gtk.Label(label="Test iPhone paired · Messaging paused · Outbox empty\n"
+                             "Check the connection and Show Notifications in Bluetooth settings.\n"
+                             "Continue only if connected and the switch is missing.\n\n"
+                             "One MAP handshake, then close. No inbox, contacts or sending."))
+    else:
+        who = "test iPhone" if mode == "target" else "spare"
+        box.append(Gtk.Label(label=f"Type the {who}’s Bluetooth address with colons.\nSettings → General → About → Bluetooth"))
+        entry = Gtk.PasswordEntry()
+        entry.set_show_peek_icon(False)
+        box.append(entry)
+    verify = Gtk.Button(label="Resume for permission setup" if confirm else "Verify existing bond")
     cancel = Gtk.Button(label="Cancel")
     box.append(verify)
     box.append(cancel)
     answer = []
     def accept(*args):
-        answer.append(entry.get_text().encode("ascii", "replace"))
+        answer.append(b"resume" if confirm else entry.get_text().encode("ascii", "replace"))
         loop.quit()
     verify.connect("clicked", accept)
-    entry.connect("activate", accept)
+    if not confirm:
+        entry.connect("activate", accept)
     cancel.connect("clicked", lambda *_: loop.quit())
     window.connect("close-request", lambda *_: loop.quit() or True)
     window.present()
-    entry.grab_focus()
+    (cancel if confirm else entry).grab_focus()
     if fixture:
         # Exercise a real mapped window before submitting the synthetic answer.
-        entry.set_text(fixture.decode())
+        if not confirm:
+            entry.set_text(fixture.decode())
         def respond():
             if not window.get_mapped():
                 return True
@@ -44,13 +55,14 @@ def prompt(channel, fixture):
     timer = GLib.timeout_add_seconds(150, lambda: loop.quit() or True)
     loop.run()
     GLib.source_remove(timer)
-    entry.set_text("")
+    if not confirm:
+        entry.set_text("")
     window.destroy()
-    if len(answer) == 1 and len(answer[0]) == 17:
+    if len(answer) == 1 and len(answer[0]) == (6 if confirm else 17):
         channel.sendall(answer[0])
 
 
 if __name__ == "__main__":
     # Never use stdout, argv or the environment for the answer.
     with socket.socket(fileno=int(sys.argv[1])) as channel:
-        prompt(channel, sys.stdin.buffer.read(18))
+        prompt(channel, sys.stdin.buffer.read(18), *sys.argv[2:])

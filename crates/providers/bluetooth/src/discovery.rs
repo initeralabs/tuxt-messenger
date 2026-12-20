@@ -37,6 +37,40 @@ fn classic_filter() -> DiscoveryFilter {
     }
 }
 
+/// Refresh cached properties during a single continuous Classic inquiry.
+/// Dropping this future releases the discovery stream, including during reads.
+pub async fn scan_live(updates: mpsc::Sender<Discovery>) -> Result<()> {
+    let session = bluer::Session::new().await.map_err(|_| Error)?;
+    let adapter = session.default_adapter().await.map_err(|_| Error)?;
+    if !adapter.is_powered().await.map_err(|_| Error)? {
+        return Err(Error);
+    }
+    let known = adapter
+        .device_addresses()
+        .await
+        .map_err(|_| Error)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    adapter
+        .set_discovery_filter(classic_filter())
+        .await
+        .map_err(|_| Error)?;
+    let discovery = adapter.discover_devices().await.map_err(|_| Error)?;
+    tokio::pin!(discovery);
+    let refresh = async {
+        loop {
+            let current = adapter.device_addresses().await.map_err(|_| Error)?;
+            let snapshot = inspect(&adapter, current, Some(known.clone())).await;
+            updates.send(snapshot).await.map_err(|_| Error)?;
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    };
+    tokio::select! {
+        result = wait_for_inquiry(&mut discovery) => result,
+        result = refresh => result,
+    }
+}
+
 async fn enumerate(scan: bool) -> Result<Discovery> {
     let session = bluer::Session::new().await.map_err(|_| Error)?;
     let adapter = session.default_adapter().await.map_err(|_| Error)?;

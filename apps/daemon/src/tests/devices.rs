@@ -662,6 +662,45 @@ async fn gui_history_pages_and_drafts_respect_scope_and_sequence() {
 }
 
 #[tokio::test]
+async fn live_discovery_is_exclusive_and_bound_to_the_socket() {
+    let base = dir();
+    let fake = Arc::new(Fake {
+        candidate: Some(synthetic_locator()),
+        ..Default::default()
+    });
+    let (server, mut owner, mut next) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut owner).await;
+    let poll = || Method::ScanNext { revision: 1 };
+    let first = owner.call(poll()).await.unwrap();
+    assert!(first["finished"] == false && first["devices"].as_array().unwrap().len() == 1);
+    assert!(matches!(next.call(poll()).await, Err(Error::Busy)));
+    drop(owner);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            match next.call(poll()).await {
+                Ok(value) => {
+                    assert!(value["finished"] == false);
+                    break;
+                }
+                Err(Error::Busy) => tokio::task::yield_now().await,
+                _ => panic!("unexpected scan outcome"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    fake.resume.notify_one();
+    let second = next.call(poll()).await.unwrap();
+    assert!(second["devices"].as_array().unwrap().len() == 2);
+    assert!(next.call(poll()).await.unwrap()["finished"] == true);
+    assert!(matches!(
+        next.call(Method::ScanNext { revision: 2 }).await,
+        Err(Error::Expired)
+    ));
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
     let base = dir();
     let locator = synthetic_locator();
@@ -867,20 +906,34 @@ async fn interactive_pair_is_private_single_use_and_durable_only_after_success()
     ));
     another(base.path())
         .await
-        .pair_interactive(1, locator.clone(), |code| async move {
+        .pair_new(1, locator.clone(), |code| async move {
             code == format!("{:06}", 7)
         })
         .await
         .unwrap();
-    assert!(admin.call(Method::Status).await.unwrap()["paused"] == false);
-    admin.call(Method::Disconnect).await.unwrap();
+    let status = admin.call(Method::Status).await.unwrap();
+    assert!(status["paused"] == true && status["paired"] == true && status["map"] == false);
+    assert!(!server.service.recovery_tick().await);
     fake.wait_for_agent.store(false, Ordering::Release);
+    // A stale scan row must not silently turn pairing into MAP access.
+    assert!(
+        another(base.path())
+            .await
+            .pair_new(1, locator.clone(), |_| async {
+                panic!("existing bond prompted")
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
     another(base.path())
         .await
         .pair_interactive(1, locator, |_| async { panic!("existing bond prompted") })
         .await
         .unwrap();
-    assert_eq!(fake.connects.load(Ordering::Acquire), 3);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 2);
     assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
     server.stop().await;
 }
@@ -1096,4 +1149,72 @@ async fn listing_denied_during_final_check_keeps_queue_paused_across_restart() {
         assert!(receipt["status"] == "queued");
         server.stop().await;
     }
+}
+
+#[tokio::test]
+async fn permission_setup_holds_pause_and_excludes_queue_and_recovery() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Setup).await.unwrap();
+    let id = save(&mut admin).await;
+    admin.call(choose(&id, 0)).await.unwrap();
+    let mut admin = another(base.path()).await;
+    let attempt = || Method::ResumePermissionSetup { revision: 1 };
+    assert!(matches!(
+        admin
+            .call(Method::ResumePermissionSetup { revision: 0 })
+            .await,
+        Err(Error::Expired)
+    ));
+    fake.wait_for_agent.store(true, Ordering::Release);
+    let mut other = another(base.path()).await;
+    let result = tokio::spawn(async move { other.call(attempt()).await });
+    timeout(Duration::from_secs(3), fake.agent_started.notified())
+        .await
+        .unwrap();
+    assert!(matches!(admin.call(attempt()).await, Err(Error::Busy)));
+    assert!(matches!(
+        admin.call(Method::Connect).await,
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        admin.call(queued(&token(), 1, true)).await,
+        Err(Error::Busy)
+    ));
+    assert!(admin.call(Method::Status).await.unwrap()["paused"] == true);
+    fake.wait_for_agent.store(false, Ordering::Release);
+    fake.resume.notify_one();
+    let result = result.await.unwrap().unwrap();
+    assert!(result["handshake"] == true && result["paused"] == true && result["revision"] == 1);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.setups.load(Ordering::Acquire), 1);
+    *fake.opening_denial.lock().unwrap() = Some(tuxt_bluetooth::Denial::Handshake);
+    assert!(matches!(admin.call(attempt()).await, Err(Error::Offline)));
+    let status = admin.call(Method::Status).await.unwrap();
+    assert!(status["paused"] == true && status["map"] == false && status["mns"] == false);
+    assert!(status["denial_stage"] == "handshake");
+    assert!(!server.service.recovery_tick().await);
+    admin.call(queued(&token(), 1, true)).await.unwrap();
+    assert!(matches!(admin.call(attempt()).await, Err(Error::Conflict)));
+    assert_eq!(fake.setups.load(Ordering::Acquire), 2);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 0);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn permission_setup_rejects_active_routes() {
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut admin).await;
+    assert!(matches!(
+        admin
+            .call(Method::ResumePermissionSetup { revision: 1 })
+            .await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(fake.setups.load(Ordering::Acquire), 0);
+    server.stop().await;
 }

@@ -125,6 +125,8 @@ fn method(args: &[&str], reader: impl Read) -> Result<Method, Error> {
                 revision: counter(n)?,
             }
         }
+        #[cfg(debug_assertions)]
+        ["validation-permission-setup"] => Method::ResumePermissionSetup { revision: 1 },
         ["connect" | "resume"] => Method::Connect,
         ["disconnect" | "pause"] => Method::Disconnect,
         ["pair"] => Method::Pair {

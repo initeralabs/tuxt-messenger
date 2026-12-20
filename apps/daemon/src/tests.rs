@@ -44,6 +44,7 @@ pub(crate) struct Fake {
     peak_checks: AtomicUsize,
     locked: AtomicBool,
     status: Mutex<Status>,
+    setups: AtomicUsize,
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
     opening_denial: Mutex<Option<tuxt_bluetooth::Denial>>,
@@ -109,6 +110,20 @@ impl Phone for Fake {
     fn status(&self) -> Status {
         *self.status.lock().unwrap()
     }
+    async fn scan_live(
+        &self,
+        updates: tokio::sync::mpsc::Sender<tuxt_bluetooth::Discovery>,
+    ) -> Result<(), Error> {
+        updates
+            .send(self.discover(false).await?)
+            .await
+            .map_err(|_| Error::Offline)?;
+        self.resume.notified().await;
+        updates
+            .send(self.discover(true).await?)
+            .await
+            .map_err(|_| Error::Offline)
+    }
     async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         let mut candidates = vec![tuxt_bluetooth::Candidate {
             locator: token(),
@@ -165,7 +180,8 @@ impl Phone for Fake {
         &self,
         route: &Route,
         prompt: tuxt_bluetooth::Prompt,
-    ) -> Result<(), Error> {
+        new_only: bool,
+    ) -> Result<tuxt_bluetooth::PairOutcome, Error> {
         if self.wait_for_agent.load(Ordering::Acquire) {
             let (answer, decision) = oneshot::channel();
             prompt
@@ -180,7 +196,35 @@ impl Phone for Fake {
             self.agent_started.notify_one();
             self.resume.notified().await;
         }
-        self.connect(route, false).await
+        if self.wait_for_agent.load(Ordering::Acquire) {
+            let mut status = self.status.lock().unwrap();
+            *status = Status::default();
+            status.paired = true;
+            status.scope = Some(route.scope);
+            return Ok(tuxt_bluetooth::PairOutcome::PairedPaused);
+        }
+        if new_only {
+            return Err(Error::Offline);
+        }
+        self.connect(route, false).await?;
+        Ok(tuxt_bluetooth::PairOutcome::Connected)
+    }
+    async fn permission_setup(&self, route: &Route) -> Result<(), Error> {
+        self.setups.fetch_add(1, Ordering::SeqCst);
+        if self.wait_for_agent.load(Ordering::Acquire) {
+            self.agent_started.notify_one();
+            self.resume.notified().await;
+        }
+        let mut status = self.status.lock().unwrap();
+        assert!(!status.map);
+        *status = Status::default();
+        status.scope = Some(route.scope);
+        status.paired = true;
+        if let Some(reason) = self.opening_denial.lock().unwrap().take() {
+            status.deny(reason);
+            return Err(Error::Offline);
+        }
+        Ok(())
     }
     async fn recover(&self, route: &Route) -> Result<(), Error> {
         self.connect(route, false).await

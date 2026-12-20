@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+// Only the isolated debug runner listens. Never send UI text or identifiers.
+#[cfg(debug_assertions)]
+pub(super) fn milestone(event: &'static [u8]) {
+    if let Some(path) = std::env::var_os("TUXT_PAIR_MONITOR")
+        && let Ok(socket) = std::os::unix::net::UnixDatagram::unbound()
+        && socket.set_nonblocking(true).is_ok()
+    {
+        let _ = socket.send_to(event, std::path::Path::new(&path));
+    }
+}
+
+pub(super) const ACCESS_STEPS: &str = "On iPhone, open Settings → Bluetooth. Tap ⓘ beside this computer. Turn on Show Notifications (sometimes Show Message Notifications). Keep the pairing. Contact sharing is optional.";
+
 type Decision = (String, tokio::sync::oneshot::Sender<bool>);
 
 async fn request(
@@ -10,7 +23,7 @@ async fn request(
 ) -> session::Result<()> {
     session::client()
         .await?
-        .pair_interactive(revision, locator, move |digits| async move {
+        .pair_new(revision, locator, move |digits| async move {
             let (answer, decision) = tokio::sync::oneshot::channel();
             show.send((digits, answer)).is_ok() && decision.await.unwrap_or(false)
         })
@@ -18,6 +31,138 @@ async fn request(
 }
 
 impl Live {
+    pub(super) fn setup_option(
+        self: &Rc<Self>,
+        panel: &Box,
+        confirm: &gtk::CheckButton,
+        revision: i64,
+    ) {
+        panel.append(&wrapped("Switch missing? With an empty outbox, try one message connection and immediately pause again. This won’t open your inbox, register notifications or send messages.", "body"));
+        let setup = Button::with_label("Resume for permission setup");
+        confirm.connect_toggled(glib::clone!(
+            #[weak]
+            setup,
+            move |check| setup.set_sensitive(!check.is_active())
+        ));
+        setup.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            #[weak]
+            confirm,
+            move |button| {
+                if button.is_sensitive()
+                    && !confirm.is_active()
+                    && ui.current(revision)
+                    && ui.setup_attempt.get() != Some(revision)
+                    && !ui.busy.replace(true)
+                {
+                    button.set_sensitive(false);
+                    ui.setup_attempt.set(Some(revision));
+                    ui.permission_setup(revision);
+                }
+            }
+        ));
+        panel.append(&setup);
+    }
+
+    fn permission_setup(self: &Rc<Self>, revision: i64) {
+        let panel = self.panel("Permission setup");
+        let dialog = self.dialog.borrow().clone().expect("setup dialog");
+        panel.append(&wrapped(
+            "Trying one connection. Messaging stays paused.",
+            "heading",
+        ));
+        panel.append(&wrapped(ACCESS_STEPS, "body"));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stop = Cell::new(Some(stop));
+        dialog.connect_unmap(move |_| {
+            stop.take();
+        });
+        let cancel = button(
+            "Cancel setup",
+            glib::clone!(
+                #[weak]
+                dialog,
+                move || dialog.close()
+            ),
+        );
+        panel.append(&cancel);
+        cancel.grab_focus();
+        #[cfg(debug_assertions)]
+        milestone(b"setup_resume");
+        session::run(
+            async move {
+                tokio::select! {
+                    biased;
+                    _ = stopped => Err(Error::Offline),
+                    reply = session::call(Some(revision), Method::ResumePermissionSetup { revision }) => reply,
+                }
+            },
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move |reply| {
+                    ui.busy.set(false);
+                    let current = ui.current(revision);
+                    let visible = current
+                        && dialog.is_visible()
+                        && ui.dialog.borrow().as_ref() == Some(&dialog);
+                    let complete = visible
+                        && matches!(reply, Ok(ref value) if value["revision"] == revision
+                        && value["paused"] == true && value["handshake"] == true);
+                    #[cfg(debug_assertions)]
+                    milestone(if complete {
+                        b"setup_done"
+                    } else {
+                        b"setup_stopped"
+                    });
+                    if !visible {
+                        if current {
+                            ui.action(Some(revision), Method::Disconnect, "Ending phone setup…");
+                        }
+                        return;
+                    }
+                    clear(&panel);
+                    ui.release_on_close(revision);
+                    let message = if complete {
+                        "Connection closed. Messaging is paused. Check the switch again. If it’s still missing, stop here."
+                    } else {
+                        "Setup stopped. Permission could not be verified. Check the phone and connection status before taking any further action."
+                    };
+                    let result = wrapped(message, "heading");
+                    panel.append(&result);
+                    result.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+                    panel.append(&wrapped(ACCESS_STEPS, "body"));
+                    if complete {
+                        panel.append(&button(
+                            "Review outbox again",
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move || {
+                                    if ui.current(revision) {
+                                        ui.permission_review(revision);
+                                    }
+                                }
+                            ),
+                        ));
+                    }
+                    let close = button(
+                        "Close setup",
+                        glib::clone!(
+                            #[weak]
+                            dialog,
+                            move || dialog.close()
+                        ),
+                    );
+                    panel.append(&close);
+                    close.grab_focus();
+                    ui.refresh();
+                }
+            ),
+        );
+    }
+
     pub(super) fn pair(self: &Rc<Self>, revision: i64, locator: String, panel: &Box) {
         let dialog = self.dialog.borrow().clone().expect("connecting dialog");
         let progress = wrapped(
@@ -140,7 +285,7 @@ impl Live {
                             dialog.close();
                             return;
                         }
-                        let waiting = "Waiting for phone confirmation and message access…";
+                        let waiting = "Confirm pairing on your phone…";
                         progress.set_text(waiting);
                         progress.announce(waiting, gtk::AccessibleAnnouncementPriority::Medium);
                         cancel.grab_focus();
@@ -166,7 +311,40 @@ impl Live {
                         ui.close_dialog();
                     }
                     let message = match result {
-                        Ok(()) => "Connected.",
+                        Ok(()) => {
+                            if ui.current(revision) && !cancelled.get() {
+                                let panel = ui.panel("Allow message access");
+                                ui.release_on_close(revision);
+                                #[cfg(debug_assertions)]
+                                {
+                                    if panel.is_mapped() {
+                                        milestone(b"prompt");
+                                    } else {
+                                        panel.connect_map(|_| milestone(b"prompt"));
+                                    }
+                                }
+                                panel.append(&wrapped("Paired · Message access paused", "heading"));
+                                panel.append(&wrapped(ACCESS_STEPS, "body"));
+                                panel.append(&wrapped("Switch missing? Review the outbox for a one-time permission setup option.", "body"));
+                                panel.append(&button(
+                                    "Review outbox before connecting",
+                                    glib::clone!(
+                                        #[weak]
+                                        ui,
+                                        move || {
+                                            if ui.current(revision) {
+                                                #[cfg(debug_assertions)]
+                                                milestone(b"review");
+                                                ui.permission_review(revision);
+                                            } else {
+                                                ui.close_dialog();
+                                            }
+                                        }
+                                    ),
+                                ));
+                            }
+                            "Paired. Review permissions and the outbox before connecting."
+                        }
                         Err(_) if cancelled.get() => {
                             "Cancellation requested. A bond or connection may remain. Check paired devices and connection status before continuing."
                         }

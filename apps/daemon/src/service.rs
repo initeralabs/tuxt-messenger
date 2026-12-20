@@ -62,8 +62,11 @@ pub struct Service {
     stopping: AtomicBool,
     // Pairing, route installation, disconnection and dispatch must not interleave.
     session: Mutex<()>,
+    // Queue and immediate intent creation normally run outside the radio
+    // lock. Exclude both for the entire empty-outbox setup handshake.
+    permission: RwLock<()>,
     pairing: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    discovery: Mutex<()>,
+    discovery: Arc<Mutex<()>>,
     // Receive-only validation compares committed local IDs, never phone handles.
     observed: Option<Mutex<std::collections::BTreeSet<Uuid>>>,
 }
@@ -80,8 +83,9 @@ impl Service {
             locked: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             session: Mutex::new(()),
+            permission: RwLock::default(),
             pairing: Mutex::default(),
-            discovery: Mutex::default(),
+            discovery: Arc::default(),
             observed: None,
         }
     }
@@ -368,12 +372,46 @@ impl Service {
                 }
                 Ok(session.response(value, revision))
             }
-            Method::Discover { scan } => {
-                let _guard = self.discovery.try_lock().map_err(|_| Error::Busy)?;
-                let found = self.phone.discover(scan).await?;
+            Method::Discover { .. } | Method::ScanNext { .. } => {
+                let live = matches!(method, Method::ScanNext { .. });
+                let found = if let Method::Discover { scan } = method {
+                    let _guard = self.discovery.try_lock().map_err(|_| Error::Busy)?;
+                    self.phone.discover(scan).await?
+                } else {
+                    if session.scan.is_none() {
+                        let guard = self
+                            .discovery
+                            .clone()
+                            .try_lock_owned()
+                            .map_err(|_| Error::Busy)?;
+                        let phone = self.phone.clone();
+                        let (tx, updates) = mpsc::channel(1);
+                        let mut worker = tokio::task::JoinSet::new();
+                        worker.spawn(async move {
+                            let _guard = guard;
+                            timeout(Duration::from_secs(35), phone.scan_live(tx))
+                                .await
+                                .map_err(|_| Error::Unavailable)?
+                        });
+                        session.scan = Some(devices::Scan { updates, worker });
+                    }
+                    let scan = session.scan.as_mut().ok_or(Error::Internal)?;
+                    match scan.updates.recv().await {
+                        Some(snapshot) => snapshot,
+                        None => {
+                            let mut scan = session.scan.take().ok_or(Error::Internal)?;
+                            scan.worker
+                                .join_next()
+                                .await
+                                .ok_or(Error::Internal)?
+                                .map_err(|_| Error::Internal)??;
+                            return Ok(json!({"revision":revision,"finished":true}));
+                        }
+                    }
+                };
                 self.check(tag).await?;
                 let current = store.registry().await.map_err(storage)?;
-                session.validate(&current, &Method::Discover { scan })?;
+                session.validate(&current, &method)?;
                 let devices = found
                     .devices
                     .into_iter()
@@ -392,9 +430,11 @@ impl Service {
                         })
                     })
                     .collect::<Vec<_>>();
-                Ok(
-                    json!({"devices":devices,"revision":current.revision,"incomplete":found.incomplete}),
-                )
+                let mut response = json!({"devices":devices,"revision":current.revision,"incomplete":found.incomplete});
+                if live {
+                    response["finished"] = json!(false);
+                }
+                Ok(response)
             }
             Method::CancelPair { .. } => {
                 let cancel = self.pairing.lock().await.take().ok_or(Error::NotFound)?;
@@ -434,7 +474,42 @@ impl Service {
                 self.check(tag).await?;
                 Ok(session.response(event, revision))
             }
-            Method::PairInteractive { .. } | Method::ConfirmPair { .. } => Err(Error::Expired),
+            Method::PairNew { .. }
+            | Method::PairInteractive { .. }
+            | Method::ConfirmPair { .. } => Err(Error::Expired),
+            Method::ResumePermissionSetup { .. } => {
+                let _setup = self.permission.try_write().map_err(|_| Error::Busy)?;
+                let _guard = self.session.try_lock().map_err(|_| Error::Busy)?;
+                let route = store
+                    .connection_route()
+                    .await
+                    .map_err(storage)?
+                    .ok_or(Error::NotFound)?;
+                if registry.selected != Some(route.scope)
+                    || !store.paused(route.scope).await.map_err(storage)?
+                    || self.phone.status().map
+                    || !store
+                        .outbox(route.scope, 0, None, 1)
+                        .await
+                        .map_err(storage)?
+                        .rows
+                        .is_empty()
+                {
+                    return Err(Error::Conflict);
+                }
+                self.check(tag).await?;
+                if self.observed.is_some()
+                    || !policy.can_admin()
+                    || self.stopping.load(Ordering::Acquire)
+                {
+                    return Err(Error::Forbidden);
+                }
+                // Keep the persisted pause even on EOF, refusal or shutdown.
+                // This path never installs a link or releases queued work.
+                self.phone.permission_setup(&route).await?;
+                self.check(tag).await?;
+                Ok(json!({"revision": revision, "paused": true, "handshake": true}))
+            }
             Method::Pair { locator } => self.connect(store, tag, Some(locator)).await,
             Method::Connect => {
                 if policy.releases_queue(&method) {
@@ -552,6 +627,7 @@ impl Service {
                         text,
                         request_id,
                     } => {
+                        let _admission = self.permission.try_read().map_err(|_| Error::Busy)?;
                         let request = SendRequest {
                             caller: LOCAL_CALLER.into(),
                             request_id: request_uuid(&request_id)?,
@@ -635,6 +711,7 @@ impl Service {
     }
 
     async fn connect(&self, store: &Store, tag: &[u8; 32], locator: Option<String>) -> Reply {
+        let _admission = self.permission.try_read().map_err(|_| Error::Busy)?;
         let _guard = self.session.lock().await;
         // The second validation route is synthetic and must always stay offline.
         if self.observed.is_some()

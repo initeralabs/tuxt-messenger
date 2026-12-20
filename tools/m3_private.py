@@ -81,8 +81,7 @@ def wait_services(identity, resolved, sample):
     print("link_readiness=" + ("resolved" if resolved else "direct_verification_required"), flush=True)
 
 
-def _snapshot(live=False, *, monitor=False, power_check=False, expected=None):
-    # Same default adapter and unique paired MAP candidate as the earlier probes.
+def cached_objects():
     # Never discover devices, activate BlueZ or reveal raw properties.
     reply = subprocess.run([
         "busctl", "--system", "--auto-start=no", "--allow-interactive-authorization=no",
@@ -92,6 +91,12 @@ def _snapshot(live=False, *, monitor=False, power_check=False, expected=None):
     data = json.loads(reply.stdout)
     require(data["type"] == "a{oa{sa{sv}}}")
     objects, = data["data"]
+    return objects
+
+
+def _snapshot(live=False, *, monitor=False, power_check=False, expected=None):
+    # Same default adapter and unique paired MAP candidate as the earlier probes.
+    objects = cached_objects()
     adapters = sorted(k for k, obj in objects.items() if "org.bluez.Adapter1" in obj)
     require(len(adapters) == 1)
     adapter, = adapters

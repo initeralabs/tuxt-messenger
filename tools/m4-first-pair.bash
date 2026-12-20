@@ -24,10 +24,10 @@ exec systemd-run --user --quiet --wait --collect --pipe --working-directory="$PW
     -p NoNewPrivileges=yes -p UMask=0077 -p RuntimeMaxSec=540 \
     /usr/bin/python3 -I -B - "$1" 2>/dev/null <<'PY'
 from pathlib import Path
-import json, os, secrets, subprocess, sys, tempfile, time
+import json, os, secrets, socket, subprocess, sys, tempfile, time
 sys.path[:0]=[str(Path(d).resolve()) for d in ("tests","tools")]
 from desktop import running, wait_for
-from m3_private import access_denial, check_scope, disposable_bus, environment, require, restricted, swap_disabled
+from m3_private import access_denial, cached_objects, check_scope, disposable_bus, environment, require, restricted, swap_disabled
 
 mode=sys.argv[1]
 live=mode=="--live"
@@ -36,7 +36,47 @@ binaries=Path("target/debug").resolve()
 def report(value):
     print(("synthetic_" if mode=="--rehearse" else "first_pair_")+value,flush=True)
 
+MNS="00001133-0000-1000-8000-00805f9b34fb"
+
+def publication(objects):
+    radio,=(obj["org.bluez.Adapter1"] for obj in objects.values() if "org.bluez.Adapter1" in obj)
+    require(radio["Powered"]["data"] is True)
+    ids=radio["UUIDs"]["data"]
+    require(isinstance(ids,list))
+    return any(value.lower()==MNS for value in ids)
+
+# Fixed debug events from the selected device only. Never print a datagram
+# before exact validation. BlueZ resolving the phone is the reverse direction
+# from the phone browsing our MNS record.
+UNSAFE={b"blocked",b"bond_lost",b"link_down",b"watch_ended",b"watch_failed",
+        b"pause_disconnected",b"pause_unknown",b"sdp_failed",b"sdp_ended"}
+PAUSED={b"pause_resolved",b"pause_unresolved"}
+CHECKPOINTS=[b"mns_before_pair",b"mns_after_pair",b"sdp_open"]
+TRACE=UNSAFE | PAUSED | set(CHECKPOINTS) | {b"link_up",
+                         b"bluez_resolved",b"bluez_unresolved",b"bond_seen"}
+
+def diagnostic(events):
+    if UNSAFE.intersection(events):
+        return "stopped"
+    phases=[e for e in events if e in PAUSED or e in CHECKPOINTS]
+    if phases[:-1]==CHECKPOINTS and phases[-1] in PAUSED:
+        return "observed"
+    return "incomplete"
+
+def permission_safe(status, steps, trace):
+    # The bond can be visible while the bounded SDP open is still pending.
+    # Require full evidence by the prompt, and keep profiles off until Resume.
+    if b"prompt" in steps and diagnostic(trace)!="observed":
+        return False
+    return b"resume" in steps or (status["paused"] and not status["map"] and not status["mns"])
+
 def run(root,display):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as monitor:
+        monitor.bind(str(root/"steps"))
+        monitor.setblocking(False)
+        return session(root,display,monitor)
+
+def session(root,display,monitor):
     global stage
     env=environment(root)
     def cli(command,*args,payload=b""):
@@ -48,11 +88,12 @@ def run(root,display):
     with disposable_bus(root,env) as ring:
         daemon=env.copy()
         if live:
+            daemon["TUXT_PAIR_MONITOR"]=str(root/"steps")
             daemon["DBUS_SYSTEM_BUS_ADDRESS"]="unix:path=/run/dbus/system_bus_socket"
         with running(daemon,binaries/"tuxtd",drain=55) as service:
             wait_for(service,(root/"tuxt/tuxt.sock").is_socket)
             require(cli("status")["locked"] is True)
-            gui=dict(env,GDK_BACKEND="wayland",GTK_A11Y="none",GSK_RENDERER="cairo",
+            gui=dict(env,TUXT_PAIR_MONITOR=str(root/"steps"),GDK_BACKEND="wayland",GTK_A11Y="none",GSK_RENDERER="cairo",
                      LANG="C.UTF-8",GSETTINGS_BACKEND="memory")
             stage="window"
             if not live:
@@ -79,6 +120,35 @@ def run(root,display):
                 require(page["revision"]==1 and page["rows"]==[] and not page["truncated"])
             seen=set()
             ready=False
+            steps=[]
+            trace=[]
+            sequence=[b"prompt",b"review",b"confirmed",b"resume",b"composer"]
+            def milestones():
+                while True:
+                    try:
+                        event=monitor.recv(32)
+                    except BlockingIOError:
+                        return
+                    if event in TRACE:
+                        trace.append(event)
+                        report(f"{event.decode()}_seconds={int(time.monotonic()-start)}")
+                        continue
+                    if event == b"setup_resume":
+                        require(steps == [b"prompt", b"review"])
+                        sequence[2:2] = [b"setup_resume", b"setup_done"]
+                    if event == b"setup_stopped":
+                        require(steps == sequence[:3] and steps[-1] == b"setup_resume")
+                        report("setup=stopped")
+                        steps.append(event)
+                        continue
+                    require(event in sequence)
+                    if event==b"composer" and (not ready or event in steps):
+                        continue
+                    if event==b"composer":
+                        report(f"composer_elapsed_ms={int((time.monotonic()-start)*1000)}")
+                    require(sequence[len(steps):len(steps)+1] == [event])
+                    steps.append(event)
+                    report(f"{event.decode()}_seconds={int(time.monotonic()-start)}")
             def observe(status):
                 require(status["revision"]==1 and not status["pbap"] and not status["ancs"])
                 for key,ok in (("selection",True),("paired",status["paired"]),
@@ -92,6 +162,9 @@ def run(root,display):
                     report("denial_stage="+denial)
                     return False
                 return "map" not in seen or status["map"]
+            if live:
+                stage="publication_baseline"
+                require(not publication(cached_objects()))
             start=time.monotonic()
             try:
                 if live:
@@ -103,6 +176,10 @@ def run(root,display):
                             time.sleep(1)
                             require(service.poll() is None and ring.poll() is None)
                             status=cli("status")
+                            milestones()
+                            if diagnostic(trace)=="stopped":
+                                ready=False
+                                break
                             if status["locked"]:
                                 require(not unlocked)
                                 continue
@@ -113,6 +190,21 @@ def run(root,display):
                                 if not observe(status):
                                     ready=False
                                     break
+                                if b"setup_stopped" in steps:
+                                    ready=False
+                                    break
+                                if not permission_safe(status,steps,trace):
+                                    report("permission_gate=incomplete")
+                                    ready=False
+                                    break
+                                if b"mns_before_pair" in trace and b"resume" not in steps:
+                                    if not publication(cached_objects()):
+                                        report("local_mns=absent")
+                                        ready=False
+                                        break
+                                    if "publication" not in seen:
+                                        seen.add("publication")
+                                        report("local_mns=present")
                                 verify_empty()
                                 ready=status["map"] and status["mns"] and not status["gap"] and not status["paused"]
                                 if ready and "ready" not in seen:
@@ -120,10 +212,68 @@ def run(root,display):
                                     report("profiles=ready")
                             else:
                                 require(not seen)
+                        milestones()
+                        report("window_end="+("runner_stop" if app.poll() is None else "gui_exit"))
+                        ordered=steps[:len(sequence)-1]==sequence[:-1]
+                        report("permission_sequence="+("observed" if ordered else "unverified"))
+                        report("pair_diagnostics="+diagnostic(trace))
+                        ready=ready and steps==sequence and diagnostic(trace)=="observed"
                         report(f"window_end_seconds={int(time.monotonic()-start)}")
                 else:
+                    radio={"Powered":{"data":True},"UUIDs":{"data":[]}}
+                    objects={"fixture":{"org.bluez.Adapter1":radio}}
+                    require(not publication(objects))
+                    radio["UUIDs"]["data"].append(MNS.upper())
+                    require(publication(objects))
+                    radio["UUIDs"]["data"].clear()
+                    require(not publication(objects))
+                    report("local_mns_check=pass")
+                    before=[b"mns_before_pair",b"link_up",b"bond_seen",b"mns_after_pair"]
+                    require(diagnostic(before+[b"pause_resolved"])=="incomplete")
+                    before.append(b"sdp_open")
+                    require(diagnostic(before)=="incomplete")
+                    require(diagnostic(before[::-1]+[b"pause_resolved"])=="incomplete")
+                    for event in before+[b"pause_unresolved",b"bluez_resolved"]:
+                        monitor.sendto(event,str(root/"steps"))
+                    milestones()
+                    require(not steps and diagnostic(trace)=="observed")
+                    for event in UNSAFE:
+                        require(diagnostic(trace+[event])=="stopped")
+                    monitor.sendto(b"invalid_fixture",str(root/"steps"))
+                    try:
+                        milestones()
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError
+                    report("pair_diagnostics=pass")
+                    ready=True
+                    for event in sequence:
+                        monitor.sendto(event,str(root/"steps"))
+                    milestones()
+                    require(steps==sequence)
                     sample=cli("status")
                     require(observe(sample) and seen=={"selection"})
+                    paired=dict(sample,paired=True,paused=True)
+                    require(permission_safe(paired,[],before[:-1]))
+                    require(not permission_safe(paired,[b"prompt"],before[:-1]))
+                    require(permission_safe(paired,[b"prompt"],trace))
+                    for key in ("map","mns"):
+                        require(not permission_safe(dict(paired,**{key:True}),sequence[:3],trace))
+                    require(not permission_safe(dict(paired,paused=False),sequence[:3],trace))
+                    require(permission_safe(dict(paired,paused=False,map=True),sequence[:4],trace))
+                    steps.clear()
+                    for event in [b"prompt", b"review", b"setup_resume", b"setup_done"]:
+                        monitor.sendto(event,str(root/"steps"))
+                    milestones()
+                    require(steps==sequence[:4] and permission_safe(paired,steps,trace))
+                    require(not permission_safe(dict(paired,map=True),steps,trace))
+                    require(not permission_safe(dict(paired,paused=False),steps,trace))
+                    for event in [b"confirmed",b"resume",b"composer"]:
+                        monitor.sendto(event,str(root/"steps"))
+                    milestones()
+                    require(steps==sequence)
+                    report("permission_gate=pass")
                     verify_empty()
                     synthetic=dict(sample,map=True,mns=True,gap=False,paused=False)
                     require(observe(synthetic) and {"map","mns","scan_complete"} <= seen)

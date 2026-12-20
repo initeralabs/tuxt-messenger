@@ -504,31 +504,147 @@ impl Live {
             panel.append(&b);
         }
         panel.append(&wrapped("Keep Settings → Bluetooth open on your unlocked iPhone during the 20-second scan. Compare both codes before approving. Cancel if they differ.","body"));
-        for (title, scan) in [("Show paired phones", false), ("Scan nearby", true)] {
-            panel.append(&button(
-                title,
-                glib::clone!(
-                    #[weak(rename_to=ui)]
-                    self,
-                    move || ui.discover(rev, scan)
-                ),
-            ));
-        }
+        let paired = button(
+            "Show paired phones",
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move || ui.paired_phones(rev)
+            ),
+        );
+        panel.append(&paired);
+        let toggle = Button::with_label("Start scan");
+        panel.append(&toggle);
+        let summary = wrapped("", "heading");
+        panel.append(&summary);
+        panel.append(&wrapped("Cached devices may appear. Compare the full Bluetooth address privately before selecting. Names and signal can be misleading.", "body"));
+        let rows = Box::new(Vertical, 8);
+        panel.append(&rows);
+        let control = Rc::new(RefCell::new(None::<tokio::sync::oneshot::Sender<()>>));
+        panel.connect_unmap(glib::clone!(
+            #[strong]
+            control,
+            move |_| {
+                control.borrow_mut().take();
+            }
+        ));
+        toggle.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)] self,
+            #[weak] rows,
+            #[weak] paired,
+            #[weak] summary,
+            move |toggle| {
+                if let Some(stop) = control.borrow_mut().take() {
+                    toggle.set_sensitive(false);
+                    let _ = stop.send(());
+                    return;
+                }
+                if !ui.current(rev) { return; }
+                let (stop, mut stopped) = tokio::sync::oneshot::channel();
+                control.replace(Some(stop));
+                clear(&rows);
+                paired.set_sensitive(false);
+                toggle.set_label("Stop scan");
+                summary.set_text("Scanning for 20 seconds…");
+                let mut updates = session::scan(rev);
+                glib::spawn_future_local(glib::clone!(
+                    #[weak] ui,
+                    #[weak] rows,
+                    #[weak] summary,
+                    #[weak] paired,
+                    #[weak] toggle,
+                    #[strong] control,
+                    async move {
+                        let mut buttons = std::collections::HashMap::<String, Button>::new();
+                        let mut incomplete = false;
+                        let message = loop {
+                            let response = tokio::select! {
+                                biased;
+                                _ = &mut stopped => break "Scan stopped. Results may be incomplete.",
+                                update = updates.recv() => update,
+                            };
+                            if !ui.current(rev) || !rows.is_mapped() {
+                                clear(&rows);
+                                break "Phone selection changed.";
+                            }
+                            match response {
+                                Some(Ok(value)) => {
+                                    incomplete = value["incomplete"] == true;
+                                    let Ok(devices) = session::array(&value,"devices") else { break "Invalid discovery response."; };
+                                    for device in devices {
+                                        let Some(locator) = device["locator"].as_str() else { continue };
+                                        let Some(paired) = device["paired"].as_bool() else { continue };
+                                        let title = candidate_title(device, locator, paired, true);
+                                        if let Some(existing) = buttons.get(locator) {
+                                            existing.set_label(&title);
+                                        } else if buttons.len() < 256 {
+                                            let b = ui.candidate(rev, device, locator.to_owned(), &title);
+                                            rows.append(&b);
+                                            buttons.insert(locator.to_owned(), b);
+                                        }
+                                    }
+                                }
+                                Some(Err(e)) => break session::explain(e),
+                                None if incomplete => break "Scan complete. This list is incomplete.",
+                                None if buttons.is_empty() => break "No devices found.",
+                                None => break "Scan complete.",
+                            }
+                        };
+                        drop(updates);
+                        control.borrow_mut().take();
+                        toggle.set_label("Start scan");
+                        toggle.set_sensitive(true);
+                        paired.set_sensitive(true);
+                        summary.set_text(message);
+                        summary.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+                    }
+                ));
+            }
+        ));
     }
 
-    fn discover(self: &Rc<Self>, revision: i64, scan: bool) {
+    fn candidate(
+        self: &Rc<Self>,
+        revision: i64,
+        device: &Value,
+        locator: String,
+        title: &str,
+    ) -> Button {
+        let paired = device["paired"] == true;
+        let saved = device["device_id"].as_str().map(str::to_owned);
+        let b = button(
+            title,
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                move || {
+                    if !ui.current(revision) {
+                        return;
+                    }
+                    if saved.is_some()
+                        && ui.data.borrow().as_ref().and_then(Snapshot::selected)
+                            == saved.as_deref()
+                    {
+                        ui.review((!paired).then(|| locator.clone()), 100);
+                    } else {
+                        ui.save_phone(revision, locator.clone(), paired);
+                    }
+                }
+            ),
+        );
+        if let Some(label) = b.child().and_downcast::<Label>() {
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_xalign(0.);
+        }
+        b
+    }
+
+    fn paired_phones(self: &Rc<Self>, revision: i64) {
         let results = self.panel("Choose a phone");
-        let progress = if scan {
-            "Scanning for 20 seconds… Keep Settings → Bluetooth open on the phone while Tuxt checks device names."
-        } else {
-            "Checking paired devices…"
-        };
-        let spinner = gtk::Spinner::new();
-        spinner.start();
-        results.append(&spinner);
-        results.append(&wrapped(progress, "heading"));
+        results.append(&wrapped("Checking paired devices…", "heading"));
         session::run(
-            session::call(Some(revision), Method::Discover { scan }),
+            session::call(Some(revision), Method::Discover { scan: false }),
             glib::clone!(
                 #[weak(rename_to=ui)]
                 self,
@@ -539,92 +655,47 @@ impl Live {
                         return;
                     }
                     clear(&results);
-                    let response = response.as_ref().map_err(|e| *e).and_then(|value| {
-                        if value["revision"] != revision {
-                            return Err(Error::Expired);
-                        }
-                        Ok((
-                            session::array(value, "devices")?,
-                            value["incomplete"] == true,
-                        ))
-                    });
-                    let (devices, incomplete) = match response {
-                        Ok(v) => v,
-                        Err(error) => {
-                            let text = if scan && error == Error::Unavailable {
-                                "Bluetooth scan did not complete. Check that Bluetooth is on and Classic discovery is available."
-                            } else {
-                                session::explain(error)
-                            };
-                            results.append(&wrapped(text, "body"));
-                            results.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
+                    let response = match response {
+                        Ok(value) if value["revision"] == revision => value,
+                        Ok(_) => return,
+                        Err(e) => {
+                            results.append(&wrapped(session::explain(e), "body"));
                             return;
                         }
                     };
-                    let summary = if incomplete {
-                        "Some devices could not be checked. This list is incomplete."
-                    } else if scan && !devices.iter().any(|d| d["paired"] == false) {
-                        "No unpaired devices found. Keep Settings → Bluetooth open on the phone during discovery."
+                    let Ok(devices) = session::array(&response, "devices") else {
+                        return;
+                    };
+                    let summary = if response["incomplete"] == true {
+                        "This list is incomplete."
                     } else if devices.is_empty() {
                         "No paired devices found."
-                    } else if scan {
-                        "Scan complete. Cached devices may also appear."
                     } else {
                         "Paired devices"
                     };
-                    let heading = Box::new(Vertical, 0);
-                    heading.append(&wrapped(summary, "heading"));
-                    name(&heading, summary);
-                    heading.set_focusable(true);
-                    results.append(&heading);
-                    heading.grab_focus();
-
-                    if devices.is_empty() {
-                        return;
-                    }
+                    results.append(&wrapped(summary, "heading"));
                     results.append(&wrapped(
-                        "Compare the full Bluetooth address privately with your phone. Names, device types and signal can be misleading. If unsure, close this window. Selecting saves the device before pairing.",
+                        "Compare the full Bluetooth address privately before selection.",
                         "body",
                     ));
                     for device in devices {
-                        let Some(locator) = device["locator"].as_str().map(str::to_owned) else {
-                            continue;
-                        };
-                        let Some(paired) = device["paired"].as_bool() else {
-                            continue;
-                        };
-                        let title = candidate_title(device, &locator, paired, scan);
-                        let saved = device["device_id"].as_str().map(str::to_owned);
-                        let selected = ui.data.borrow().as_ref().and_then(Snapshot::selected)
-                            == saved.as_deref()
-                            && saved.is_some();
-                        let b = button(
-                            &title,
-                            glib::clone!(
-                                #[weak]
-                                ui,
-                                move || {
-                                    if selected {
-                                        ui.review(Some(locator.clone()), 100);
-                                    } else {
-                                        ui.save_phone(revision, locator.clone());
-                                    }
-                                }
-                            ),
-                        );
-                        if let Some(label) = b.child().and_downcast::<Label>() {
-                            label.set_wrap(true);
-                            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                            label.set_xalign(0.);
+                        if let Some(locator) = device["locator"].as_str()
+                            && device["paired"] == true
+                        {
+                            results.append(&ui.candidate(
+                                revision,
+                                device,
+                                locator.to_owned(),
+                                &candidate_title(device, locator, true, false),
+                            ));
                         }
-                        results.append(&b);
                     }
                 }
             ),
         );
     }
 
-    fn save_phone(self: &Rc<Self>, revision: i64, locator: String) {
+    fn save_phone(self: &Rc<Self>, revision: i64, locator: String, paired: bool) {
         if self.busy.replace(true) {
             return;
         }
@@ -667,7 +738,7 @@ impl Live {
                             ui.reset();
                             ui.tell("Phone selected. Review before connecting.");
                             ui.refresh();
-                            ui.review_revision(rev, Some(locator), 100);
+                            ui.review_revision(rev, (!paired).then_some(locator), 100, false);
                         }
                         Err(e) => {
                             ui.tell(session::explain(e));
@@ -679,16 +750,55 @@ impl Live {
         );
     }
 
+    // A user closing either permission step ends the temporary SDP link.
+    // Navigation takes the dialog out of self.dialog before closing it.
+    pub(super) fn release_on_close(self: &Rc<Self>, revision: i64) {
+        if let Some(dialog) = self.dialog.borrow().as_ref() {
+            dialog.connect_close_request(glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |window| {
+                    if ui.current(revision) && ui.dialog.borrow().as_ref() == Some(window) {
+                        ui.dialog.take();
+                        ui.action(Some(revision), Method::Disconnect, "Ending phone setup…");
+                    }
+                    glib::Propagation::Proceed
+                }
+            ));
+        }
+    }
+
+    pub(super) fn permission_review(self: &Rc<Self>, revision: i64) {
+        self.review_revision(revision, None, 100, true);
+    }
+
     pub(super) fn outbox(self: &Rc<Self>) {
         self.review(None, 100);
     }
     fn review(self: &Rc<Self>, locator: Option<String>, limit: usize) {
         if let Some(rev) = self.revision() {
-            self.review_revision(rev, locator, limit);
+            self.review_revision(rev, locator, limit, false);
         }
     }
-    fn review_revision(self: &Rc<Self>, revision: i64, locator: Option<String>, limit: usize) {
+    fn review_revision(
+        self: &Rc<Self>,
+        revision: i64,
+        locator: Option<String>,
+        limit: usize,
+        permission: bool,
+    ) {
         let panel = self.panel("Outbox and connection");
+        if permission {
+            self.release_on_close(revision);
+        }
+        if locator.is_none() {
+            panel.append(&wrapped(super::pairing::ACCESS_STEPS, "body"));
+        }
+        let contents = column(0, 8);
+        panel.append(&contents);
+        let panel = contents;
         panel.append(&label("Checking queue…", "heading"));
         session::run(
             session::outbox(revision, limit),
@@ -699,14 +809,15 @@ impl Live {
                 panel,
                 move |result| {
                     clear(&panel);
-                    let (rows, more) = match result {
+                    let (rows, more, paused) = match result {
                         Ok(v) => v,
                         Err(e) => {
                             panel.append(&wrapped(session::explain(e), "body"));
                             return;
                         }
                     };
-                    if rows.is_empty() {
+                    let empty = rows.is_empty() && !more;
+                    if empty {
                         panel.append(&label("No outstanding submissions", "heading"));
                     }
                     for row in rows {
@@ -744,23 +855,66 @@ impl Live {
                             glib::clone!(
                                 #[weak]
                                 ui,
-                                move || ui.review_revision(revision, locator.clone(), limit + 100)
+                                move || ui.review_revision(
+                                    revision,
+                                    locator.clone(),
+                                    limit + 100,
+                                    permission
+                                )
                             ),
                         ));
                     } else {
                         panel.append(&wrapped("Connecting can immediately dispatch authorized queued messages. Held items stay paused. Check unknown outcomes on the phone before any new submission.","body"));
-                        panel.append(&button(
-                            if locator.is_some() {
-                                "Pair or reuse and connect"
-                            } else {
-                                "Resume selected phone"
-                            },
-                            glib::clone!(
+                        if locator.is_some() {
+                            panel.append(&button(
+                                "Pair and review permissions",
+                                glib::clone!(
+                                    #[weak]
+                                    ui,
+                                    move || ui.connect(revision, locator.clone())
+                                ),
+                            ));
+                        } else {
+                            let confirm =
+                                gtk::CheckButton::with_label("I’ve enabled Show Notifications");
+                            let resume = Button::with_label("Resume selected phone");
+                            resume.set_sensitive(false);
+                            confirm.connect_toggled(glib::clone!(
+                                #[weak]
+                                resume,
+                                move |check| {
+                                    resume.set_sensitive(check.is_active());
+                                    #[cfg(debug_assertions)]
+                                    if check.is_active() {
+                                        super::pairing::milestone(b"confirmed");
+                                    }
+                                }
+                            ));
+                            resume.connect_clicked(glib::clone!(
                                 #[weak]
                                 ui,
-                                move || ui.connect(revision, locator.clone())
-                            ),
-                        ));
+                                #[weak]
+                                confirm,
+                                move |button| {
+                                    if confirm.is_active()
+                                        && button.is_sensitive()
+                                        && ui.current(revision)
+                                    {
+                                        button.set_sensitive(false);
+                                        ui.connect(revision, None);
+                                    }
+                                }
+                            ));
+                            panel.append(&confirm);
+                            panel.append(&resume);
+                            if empty
+                                && !receive_only()
+                                && ui.setup_attempt.get() != Some(revision)
+                                && paused
+                            {
+                                ui.setup_option(&panel, &confirm, revision);
+                            }
+                        }
                     }
                 }
             ),
@@ -780,6 +934,10 @@ impl Live {
             return;
         }
         panel.append(&wrapped(if receive_only(){"Reading the paired phone’s inbox. No pairing or submission is permitted."}else{"Connecting to the paired phone. Allow message access and check notification permissions."},"heading"));
+        #[cfg(debug_assertions)]
+        if !receive_only() {
+            super::pairing::milestone(b"resume");
+        }
         let method = Method::Connect;
         session::run(
             session::call(Some(revision), method),

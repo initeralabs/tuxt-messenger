@@ -8,6 +8,14 @@ pub(crate) struct Session {
     pub version: u32,
     revision: Option<i64>,
     locked_hello: bool,
+    pub(super) scan: Option<Scan>,
+}
+
+// Dropping the session aborts its single producer and releases the
+// discovery lock. A slow reader can buffer at most one snapshot.
+pub(super) struct Scan {
+    pub updates: mpsc::Receiver<tuxt_bluetooth::Discovery>,
+    pub worker: tokio::task::JoinSet<Result<(), Error>>,
 }
 
 impl Session {
@@ -20,8 +28,11 @@ impl Session {
                     Method::Desktop { .. }
                         | Method::RefreshContactsWithEmail { .. }
                         | Method::Devices
+                        | Method::ScanNext { .. }
                         | Method::Discover { .. }
                         | Method::PairInteractive { .. }
+                        | Method::ResumePermissionSetup { .. }
+                        | Method::PairNew { .. }
                         | Method::ConfirmPair { .. }
                         | Method::CancelPair { .. }
                         | Method::History { .. }
@@ -55,8 +66,11 @@ impl Session {
         match method {
             Method::Watch { .. } | Method::Send { .. } if multiple => Err(Error::Expired),
             Method::History { revision, .. }
+            | Method::ScanNext { revision }
             | Method::Drafts { revision }
             | Method::PairInteractive { revision, .. }
+            | Method::ResumePermissionSetup { revision }
+            | Method::PairNew { revision, .. }
             | Method::ConfirmPair { revision, .. }
             | Method::CancelPair { revision }
             | Method::Outbox { revision, .. }

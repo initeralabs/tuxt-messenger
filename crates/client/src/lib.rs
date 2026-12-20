@@ -66,6 +66,8 @@ pub enum Method {
     Devices,
     #[serde(rename = "devices.discover")]
     Discover { scan: bool },
+    #[serde(rename = "devices.scan_next")]
+    ScanNext { revision: i64 },
     #[serde(rename = "devices.cancel_pair")]
     CancelPair { revision: i64 },
     #[serde(rename = "devices.save")]
@@ -74,6 +76,8 @@ pub enum Method {
     SelectDevice { device_id: String, revision: i64 },
     #[serde(rename = "devices.pair_interactive")]
     PairInteractive { locator: String, revision: i64 },
+    #[serde(rename = "devices.pair_new")]
+    PairNew { locator: String, revision: i64 },
     #[serde(rename = "devices.confirm_pair")]
     ConfirmPair {
         revision: i64,
@@ -82,6 +86,8 @@ pub enum Method {
     },
     #[serde(rename = "devices.pair")]
     Pair { locator: String },
+    #[serde(rename = "devices.resume_permission_setup")]
+    ResumePermissionSetup { revision: i64 },
     #[serde(rename = "devices.connect")]
     Connect,
     #[serde(rename = "devices.disconnect")]
@@ -594,6 +600,12 @@ pub fn default_socket() -> Result<PathBuf, Error> {
     Ok(socket)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairOutcome {
+    PairedPaused,
+    Connected,
+}
+
 pub struct Client<S = UnixStream> {
     stream: Option<S>,
     next: u64,
@@ -632,18 +644,48 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// Own the socket for one attempt. Dropping this future cancels the
     /// exchange. An interrupted reply cannot establish whether a bond exists.
     pub async fn pair_interactive<F: Future<Output = bool>>(
-        mut self,
+        self,
+        revision: i64,
+        locator: String,
+        decide: impl FnOnce(String) -> F,
+    ) -> Result<PairOutcome, Error> {
+        self.pair_exchange(
+            revision,
+            Method::PairInteractive { revision, locator },
+            decide,
+        )
+        .await
+    }
+
+    /// New bonds only. Never fall back to a method that could open an
+    /// existing phone if discovery became stale before the request.
+    pub async fn pair_new<F: Future<Output = bool>>(
+        self,
         revision: i64,
         locator: String,
         decide: impl FnOnce(String) -> F,
     ) -> Result<(), Error> {
-        let mut result = self
-            .call(Method::PairInteractive { revision, locator })
-            .await?;
+        match self
+            .pair_exchange(revision, Method::PairNew { revision, locator }, decide)
+            .await?
+        {
+            PairOutcome::PairedPaused => Ok(()),
+            PairOutcome::Connected => Err(Error::Invalid),
+        }
+    }
+
+    async fn pair_exchange<F: Future<Output = bool>>(
+        mut self,
+        revision: i64,
+        method: Method,
+        decide: impl FnOnce(String) -> F,
+    ) -> Result<PairOutcome, Error> {
+        let mut result = self.call(method).await?;
         if result["revision"] != revision {
             return Err(Error::Expired);
         }
-        if result.get("challenge").is_some() {
+        let prompted = result.get("challenge").is_some();
+        if prompted {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Prompt {
@@ -677,13 +719,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                 return Err(Error::Offline);
             }
         }
-        if result["revision"] != revision
-            || result["connected"] != true
-            || result.as_object().is_none_or(|v| v.len() != 2)
-        {
+        if result["revision"] != revision || result.as_object().is_none_or(|v| v.len() != 2) {
             return Err(Error::Invalid);
         }
-        Ok(())
+        if result["connected"] == true {
+            Ok(PairOutcome::Connected)
+        } else if prompted && result["paired_paused"] == true {
+            Ok(PairOutcome::PairedPaused)
+        } else {
+            Err(Error::Invalid)
+        }
     }
 
     /// Interruption, timeouts and malformed responses discard the connection.
@@ -721,7 +766,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         };
         let pairing = matches!(
             method,
-            Method::PairInteractive { .. } | Method::ConfirmPair { .. }
+            Method::PairInteractive { .. } | Method::PairNew { .. } | Method::ConfirmPair { .. }
         );
         let interrupted = |error| if sending { Error::Uncertain } else { error };
         let response: Response = timeout(TIMEOUT, async {
@@ -786,6 +831,7 @@ mod tests {
         let challenge = uuid::Uuid::from_u128(1).to_string();
         let code = format!("{:06}", 7);
         for reply in [
+            json!({"revision":2,"paired_paused":true}),
             json!({"revision":1,"challenge":challenge,"code":code}),
             json!({"revision":2,"challenge":challenge,"code":"invalid"}),
             json!({"revision":2,"challenge":challenge,"code":code,"connected":true}),

@@ -282,6 +282,20 @@ impl Live {
             .top_margin(8)
             .bottom_margin(8)
             .build();
+        #[cfg(debug_assertions)]
+        {
+            let focused = |editor: &TextView| {
+                if editor.has_focus()
+                    && editor.is_editable()
+                    && editor.is_mapped()
+                    && editor.is_sensitive()
+                {
+                    super::pairing::milestone(b"composer");
+                }
+            };
+            editor.connect_has_focus_notify(focused);
+            editor.connect_editable_notify(focused);
+        }
         name(&editor, &format!("Message draft for {address}"));
         let frame = scroll(&editor);
         frame.set_vexpand(false);
