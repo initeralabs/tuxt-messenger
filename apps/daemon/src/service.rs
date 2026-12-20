@@ -328,6 +328,13 @@ impl Service {
                 "map":status.map,"mns":status.mns,"pbap":status.pbap,"ancs":status.ancs,"gap":gap,
                 "configured":registry.selected.is_some(),
                 "sequence":store.high_water().await.map_err(storage)?});
+                if session.version == 2
+                    && registry.selected.is_some()
+                    && status.permission_required
+                    && let Some(stage) = status.denial_stage()
+                {
+                    value["denial_stage"] = json!(stage);
+                }
                 if let (Some(observed), Some(scope)) = (&self.observed, registry.selected) {
                     value["generation"] = json!(status.generation());
                     value["polled"] = json!(status.polled);

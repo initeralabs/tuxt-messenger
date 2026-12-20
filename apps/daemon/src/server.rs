@@ -322,6 +322,11 @@ async fn connection(
             request.method,
             Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
         );
+        // Integrations can read basic status, but only a trusted admin
+        // may learn which operation (including submission) was refused.
+        let diagnostics = matches!(request.method, Method::Status)
+            && admitted
+            && policy.permits(&stream, ADMIN, scoped);
         let mut reply_id = Some(request.id);
         let mut result = if !admitted {
             Err(Error::Forbidden)
@@ -358,6 +363,14 @@ async fn connection(
                 break;
             }
             result = Err(Error::Forbidden);
+        }
+        if right == STATUS
+            && let Ok(value) = &mut result
+            && value.get("denial_stage").is_some()
+            && !(diagnostics && policy.permits(&stream, ADMIN, scoped))
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.remove("denial_stage");
         }
         let close = matches!(result, Err(Error::Forbidden | Error::Version));
         if !matches!(

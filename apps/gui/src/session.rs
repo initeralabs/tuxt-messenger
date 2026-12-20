@@ -269,6 +269,10 @@ pub(crate) mod fixture {
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
+    pub static SYNC_INBOX: AtomicBool = AtomicBool::new(false);
+    pub static INBOX_READS: AtomicUsize = AtomicUsize::new(0);
+    pub static RELEASE_INBOX: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    pub static ACCESS_DENIED: AtomicBool = AtomicBool::new(false);
     pub static DOWN: AtomicBool = AtomicBool::new(false);
     pub static EXPIRE_LIST: AtomicBool = AtomicBool::new(false);
     pub static EXPIRE_THREAD: AtomicBool = AtomicBool::new(false);
@@ -294,6 +298,10 @@ pub(crate) mod fixture {
             let rev = REVISION.load(SeqCst);
             let result = match request.method {
                 Method::Hello { .. } => json!({"version":tuxt_client::VERSION,"revision":rev}),
+                Method::Status if ACCESS_DENIED.load(SeqCst) => json!({
+                    "locked":false,"revision":rev,"sequence":0,"paused":true,
+                    "paired":true,"permission_required":true,"denial_stage":"notifications"
+                }),
                 Method::Status => json!({"locked":false,"revision":rev,"sequence":0,"paused":true}),
                 Method::Devices if rev == 2 => json!({"revision":rev,"devices":[]}),
                 Method::Discover { scan: true } if rev == 2 => {
@@ -390,6 +398,20 @@ pub(crate) mod fixture {
                         "text":"demo","ambiguous":false,"suspected_group":false
                     })).collect::<Vec<_>>();
                     json!({"revision":rev,"sequence":0,"truncated":true,"rows":rows})
+                }
+                Method::History { address: None, .. } if SYNC_INBOX.load(SeqCst) => {
+                    INBOX_READS.fetch_add(1, SeqCst);
+                    RELEASE_INBOX.notified().await;
+                    let rows = (1..=100)
+                        .map(|i| {
+                            json!({
+                                "message_id":format!("00000000-0000-4000-8000-{i:012}"),
+                                "status":"ambiguous","held":false,"read_only":true,"address":null,"text":"demo",
+                                "ambiguous":true,"suspected_group":false
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"revision":rev,"sequence":0,"truncated":false,"rows":rows})
                 }
                 Method::History { .. } => {
                     json!({"revision":rev,"sequence":0,"truncated":false,"rows":[{

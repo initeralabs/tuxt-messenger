@@ -74,7 +74,7 @@ fn suspend_time() -> Duration {
 }
 
 #[derive(Clone, Copy)]
-enum Denial {
+pub enum Denial {
     Blocked,
     Handshake,
     Navigation,
@@ -84,7 +84,7 @@ enum Denial {
 }
 
 impl Status {
-    fn deny(&mut self, reason: Denial) {
+    pub fn deny(&mut self, reason: Denial) {
         self.permission_required = true;
         self.denial = Some(reason);
     }
@@ -103,6 +103,17 @@ impl Status {
             Denial::Notifications => "notifications",
             Denial::Listing => "listing",
         })
+    }
+
+    // Before the callback listener starts, an explicit opening can leave
+    // the authenticated MNS advertisement available for phone setup. This
+    // alone cannot accept a callback, clear a denial or restart MAP.
+    fn retain_advertisement(&self, mode: ConnectMode, resumed: bool) -> bool {
+        !resumed
+            && (!self.permission_required
+                || (mode != ConnectMode::Recovery
+                    && self.paired
+                    && matches!(self.denial, Some(Denial::Handshake | Denial::Navigation))))
     }
 
     fn opening(self, scope: Scope, generation: u64, mode: ConnectMode, sleep: Duration) -> Self {
@@ -441,7 +452,7 @@ async fn run(
                     match opened {
                         Ok(Ok(new)) if !resumed => link = Some(new),
                         _ => {
-                            if resumed || updates.borrow().permission_required {
+                            if !updates.borrow().retain_advertisement(mode, resumed) {
                                 pending.take();
                             }
                             offline(&mut link, &updates);

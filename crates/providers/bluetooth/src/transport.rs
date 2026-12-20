@@ -296,9 +296,7 @@ pub(super) async fn connect(
         async { open_secure(phone, Service::Map).await.map_err(|_| Error) },
     )
     .await?;
-    let mut client = Client::connect(stream, Limits::default(), Mailbox::Inbox)
-        .await
-        .map_err(|e| classify_access(&status, e, Denial::Handshake))?;
+    let client = open_inbox(stream, &status).await?;
     let lost = Arc::new(AtomicBool::new(false));
     let listener = tokio::spawn(listen(
         pending.take().ok_or(Error)?,
@@ -317,12 +315,32 @@ pub(super) async fn connect(
         listener,
         lost,
     };
+    link.client = Some(register_notifications(client, &status).await?);
+    Ok(link)
+}
+
+pub(super) async fn open_inbox<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    status: &watch::Sender<Status>,
+) -> Result<Client<S>> {
+    Client::connect(stream, Limits::default(), Mailbox::Inbox)
+        .await
+        .map_err(|e| classify_access(status, e, Denial::Handshake))
+}
+
+// Registration is an outbound MAP request. Only the independently verified
+// incoming callback can mark MNS ready.
+pub(super) async fn register_notifications<
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+>(
+    mut client: Client<S>,
+    status: &watch::Sender<Status>,
+) -> Result<Client<S>> {
     client
         .notifications(true)
         .await
-        .map_err(|e| classify_access(&status, e, Denial::Notifications))?;
-    link.client = Some(client);
-    Ok(link)
+        .map_err(|e| classify_access(status, e, Denial::Notifications))?;
+    Ok(client)
 }
 
 async fn listen(

@@ -1,6 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+// Never display remote error text or infer a specific phone setting from
+// a refusal. Older daemons may only provide the permission flag.
+fn access_guidance(status: &Value) -> String {
+    if status["permission_required"] != true {
+        return String::new();
+    }
+    let stage = match status["denial_stage"].as_str() {
+        Some("blocked") => {
+            return "Bluetooth access is blocked on this computer. Check the selected device in Bluetooth settings.".into();
+        }
+        Some("handshake") => "The phone refused the message connection.",
+        Some("navigation") => "The phone refused access to a message folder.",
+        Some("notifications") => "The phone refused notification registration.",
+        Some("listing") => "The phone refused the inbox listing.",
+        Some("submission") => {
+            return "The phone refused message submission. Check the original receipt and outbox before taking any action.".into();
+        }
+        _ => "Message access requires permission.",
+    };
+    let bond = if status["paired"] == true {
+        "Paired. "
+    } else {
+        ""
+    };
+    format!(
+        "{bond}{stage} On iPhone, check Settings → Bluetooth → ⓘ beside this computer → Show Notifications. Keep the bond. Review the outbox before resuming."
+    )
+}
+
 impl Live {
     pub(super) fn controls(self: &Rc<Self>) {
         if receive_only() {
@@ -313,6 +342,19 @@ impl Live {
         let data = self.data.borrow();
         let Some(view) = data.as_ref() else { return };
         let s = &view.status;
+        let guidance = if view.selected().is_some() {
+            access_guidance(s)
+        } else {
+            String::new()
+        };
+        if self.access.text().as_str() != guidance {
+            self.access.set_text(&guidance);
+            self.access.set_visible(!guidance.is_empty());
+            if !guidance.is_empty() {
+                self.access
+                    .announce(&guidance, gtk::AccessibleAnnouncementPriority::High);
+            }
+        }
         let Some(id) = view.selected() else {
             self.status.set_text("No phone selected");
             self.list.append(&button(
@@ -330,7 +372,11 @@ impl Live {
         }
         let state = if s["permission_required"] == true {
             self.status.add_css_class("error");
-            "Permission required"
+            if s["paused"] == true {
+                "Paused · Permission required"
+            } else {
+                "Permission required"
+            }
         } else if s["paused"] == true {
             "Paused"
         } else if s["map"] == true {
@@ -783,4 +829,28 @@ fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> S
 
 fn suffix(id: &str) -> &str {
     id.get(id.len().saturating_sub(8)..).unwrap_or(id)
+}
+
+#[test]
+fn permission_guidance_is_sanitized_and_requires_current_denial() {
+    use serde_json::json;
+    for (stage, expected) in [
+        ("blocked", "blocked on this computer"),
+        ("handshake", "message connection"),
+        ("navigation", "message folder"),
+        ("notifications", "notification registration"),
+        ("listing", "inbox listing"),
+        ("submission", "original receipt"),
+        ("untrusted", "requires permission"),
+    ] {
+        let mut status = json!({"permission_required":true,"denial_stage":stage});
+        let message = access_guidance(&status);
+        assert!(
+            message.contains(expected)
+                && !message.contains("untrusted")
+                && !message.contains("Paired.")
+        );
+        status["permission_required"] = json!(false);
+        assert!(access_guidance(&status).is_empty());
+    }
 }

@@ -518,7 +518,7 @@ async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
     {
         let mut status = fake.status.lock().unwrap();
         status.scope.as_mut().unwrap().device = Uuid::now_v7();
-        status.permission_required = true;
+        status.deny(tuxt_bluetooth::Denial::Handshake);
         status.map = false;
     }
     fake.refuse_connection.store(true, Ordering::Release);
@@ -526,6 +526,7 @@ async fn stale_denial_cannot_pause_another_route_after_transport_failure() {
     assert!(client.call(Method::Connect).await.is_err());
     let status = client.call(Method::Status).await.unwrap();
     assert!(status["paused"] == false && status["permission_required"] == false);
+    assert!(status.get("denial_stage").is_none());
     assert!(status["gap"] == true && status["map"] == false);
     assert_eq!(fake.submissions.load(Ordering::SeqCst), 0);
     server.stop().await;
@@ -958,5 +959,87 @@ async fn client_exit_after_approval_keeps_the_queue_paused() {
     assert!(!server.service.recovery_tick().await);
     assert_eq!(fake.connects.load(Ordering::Acquire), 1);
     assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn paired_but_denied_reports_scoped_stage_without_recovery_or_dispatch() {
+    use tuxt_bluetooth::Denial;
+    let base = dir();
+    let fake = Arc::new(Fake::default());
+    let (server, mut admin, _) = Harness::start(base.path(), fake.clone()).await;
+    admin.call(Method::Setup).await.unwrap();
+    let locator = synthetic_locator();
+    let saved = admin
+        .call(Method::SaveDevice {
+            locator: locator.clone(),
+        })
+        .await
+        .unwrap();
+    admin
+        .call(choose(saved["device_id"].as_str().unwrap(), 0))
+        .await
+        .unwrap();
+    *fake.opening_denial.lock().unwrap() = Some(Denial::Handshake);
+    let result = another(base.path())
+        .await
+        .pair_interactive(1, locator, |_| async { panic!("bond reuse prompted") })
+        .await;
+    assert!(matches!(result, Err(Error::Offline)));
+    let mut client = another(base.path()).await;
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(
+        status["paired"] == true
+            && status["permission_required"] == true
+            && status["paused"] == true
+    );
+    assert!(
+        status["denial_stage"] == "handshake" && status["map"] == false && status["mns"] == false
+    );
+    assert!(status.get("validation").is_none() && status.get("generation").is_none());
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 1);
+
+    // A separate status-only integration on the same service sees the
+    // existing boolean and never learns the operation that was refused.
+    let grant = base.path().join("grant");
+    std::fs::write(
+        &grant,
+        format!("status {}\n", std::env::current_exe().unwrap().display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&grant, Permissions::from_mode(0o600)).unwrap();
+    let policy = Arc::new(Policy::local(base.path().join("absent")).with_integration(grant));
+    let path = base.path().join("integration.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let api = server.service.clone();
+    let (stop, wait) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        server::serve(&listener, api, policy, async {
+            let _ = wait.await;
+            Ok(())
+        })
+        .await
+        .unwrap()
+    });
+    let mut other = Client::connect(path).await.unwrap();
+    let limited = other.call(Method::Status).await.unwrap();
+    assert!(limited["permission_required"] == true && limited.get("denial_stage").is_none());
+    *fake.opening_denial.lock().unwrap() = Some(Denial::Notifications);
+    assert!(matches!(
+        client.call(Method::Connect).await,
+        Err(Error::Offline)
+    ));
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status["denial_stage"] == "notifications" && status["paused"] == true);
+    assert!(!server.service.recovery_tick().await);
+    assert_eq!(fake.connects.load(Ordering::Acquire), 2);
+    client.call(Method::Connect).await.unwrap();
+    let status = client.call(Method::Status).await.unwrap();
+    assert!(status.get("denial_stage").is_none() && status["permission_required"] == false);
+    assert_eq!(fake.submissions.load(Ordering::Acquire), 0);
+    stop.send(()).unwrap();
+    task.await.unwrap();
+
     server.stop().await;
 }

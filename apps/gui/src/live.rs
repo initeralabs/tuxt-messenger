@@ -69,6 +69,7 @@ pub struct Live {
     detail: Box,
     status: Label,
     notice: Label,
+    access: Label,
     back: Button,
     rail: Button,
     collapsed: Cell<bool>,
@@ -128,6 +129,13 @@ impl Live {
         pane.append(&detail);
         let split = panes(&sidebar, &pane);
         root.append(&split);
+        // Keep access guidance independent of pending submission receipts.
+        let access = wrapped("", "body");
+        access.add_css_class("error");
+        access.set_visible(false);
+        access.set_margin_start(12);
+        access.set_margin_end(12);
+        root.append(&access);
         let notice = wrapped("", "body");
         notice.set_visible(false);
         notice.set_margin_start(12);
@@ -143,6 +151,7 @@ impl Live {
             detail,
             status,
             notice,
+            access,
             back,
             rail,
             collapsed: Cell::default(),
@@ -282,6 +291,8 @@ impl Live {
     }
 
     fn clear_view(&self) {
+        self.access.set_visible(false);
+        self.access.set_text("");
         self.selection.set(self.selection.get() + 1);
         self.data.take();
         self.target.take();
@@ -1020,5 +1031,51 @@ pub(super) fn exercise() {
     }
     assert_eq!(APPROVALS.load(SeqCst), 1);
     assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    ACCESS_DENIED.store(true, SeqCst);
+    ui.refresh();
+    wait_for(|| ui.access.is_visible() && ui.access.text().contains("notification registration"));
+    assert!(ui.access.text().contains("Show Notifications"));
+    assert!(ui.access.text().contains("Paired"));
+    ACCESS_DENIED.store(false, SeqCst);
+    ui.refresh();
+    wait_for(|| !ui.access.is_visible() && ui.access.text().is_empty());
+    assert_eq!(PAIRS.load(SeqCst), 5);
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
     window.close();
+
+    drop(ui);
+    drop(window);
+    // A fresh window must keep processing GTK events while the worker waits
+    // for history, and close without waiting on a second read or its watch.
+    SYNC_INBOX.store(true, SeqCst);
+    let inbox = gtk::Window::builder().title("Interaction").build();
+    let screen = Live::mount(&inbox);
+    inbox.present();
+    wait_for(|| inbox.is_mapped() && INBOX_READS.load(SeqCst) == 1);
+    let responsive = Rc::new(Cell::new(false));
+    let tick = responsive.clone();
+    glib::idle_add_local_once(move || tick.set(true));
+    wait_for(|| responsive.get());
+    RELEASE_INBOX.notify_one();
+    wait_for(|| screen.data.borrow().is_some());
+    assert_eq!(screen.list.observe_children().n_items(), 100);
+    screen
+        .list
+        .first_child()
+        .and_downcast::<Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(screen.rows.borrow().len(), 1);
+    screen.refresh();
+    wait_for(|| INBOX_READS.load(SeqCst) == 2);
+    let weak = Rc::downgrade(&screen);
+    inbox.close();
+    assert!(!inbox.is_mapped());
+    drop(screen);
+    drop(inbox);
+    wait_for(|| weak.upgrade().is_none());
+    SYNC_INBOX.store(false, SeqCst);
+    RELEASE_INBOX.notify_one();
+    assert_eq!(SUBMISSIONS.load(SeqCst), 2);
+    assert_eq!(PAIRS.load(SeqCst), 5);
 }

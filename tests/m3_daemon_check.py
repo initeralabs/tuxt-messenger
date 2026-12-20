@@ -5,6 +5,7 @@ import errno
 import io
 import json
 from pathlib import Path
+import runpy
 import signal
 import stat
 import subprocess
@@ -18,6 +19,50 @@ from uuid import uuid4
 
 SCRIPT = Path("tools/m3-daemon-check.bash")
 SOURCE = SCRIPT.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+
+
+class Diagnostics(unittest.TestCase):
+    def test_explicit_existing_bond(self):
+        snapshot = runpy.run_path("tools/m3_private.py")["_snapshot"]
+        def props(**values):
+            return {key: {"data": value} for key, value in values.items()}
+        target, other, missing = [uuid4().bytes[:6].hex(":").encode() for _ in range(3)]
+        def phone(address):
+            return {"org.bluez.Device1": props(Adapter="/adapter", Paired=True, Bonded=True,
+                    Blocked=False, Connected=True, ServicesResolved=True,
+                    UUIDs=["00001132-0000-1000-8000-00805f9b34fb"], Address=address.decode())}
+        objects = {"/adapter": {"org.bluez.Adapter1": props(Powered=True, Discovering=False, UUIDs=[])},
+                   "/spare": phone(target), "/other": phone(other)}
+        def sample(expected):
+            reply = json.dumps({"type": "a{oa{sa{sv}}}", "data": [objects]})
+            with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=reply)):
+                return snapshot(live=True, expected=expected)
+        self.assertTrue(sample(target.upper())[0][-1] == target)
+        for invalid in (None, missing, b"", target[:5]):
+            with self.assertRaises((ValueError, RuntimeError)):
+                sample(invalid)
+        objects["/duplicate"] = phone(target)
+        with self.assertRaises(ValueError):
+            sample(target)
+        del objects["/duplicate"]
+        for key, bad in (("Connected", False), ("Blocked", True), ("Bonded", False),
+                         ("Paired", False), ("UUIDs", [])):
+            objects["/spare"] = phone(target)
+            objects["/spare"]["org.bluez.Device1"][key]["data"] = bad
+            with self.assertRaises((ValueError, RuntimeError)):
+                sample(target)
+
+    def test_receive_denial(self):
+        denial = runpy.run_path("tools/m3_private.py")["access_denial"]
+        for stage in ("blocked", "handshake", "navigation", "notifications", "listing"):
+            self.assertEqual(denial(dict(permission_required=True, denial_stage=stage)), stage)
+            self.assertIsNone(denial(dict(permission_required=False, denial_stage=stage)))
+        for stage in ("unexpected", "submission", {}, None):
+            self.assertEqual(denial(dict(permission_required=True, denial_stage=stage)), "unknown")
+        self.assertEqual(denial(dict(permission_required=True)), "unknown")
+        for status in ({}, dict(permission_required=1), dict(permission_required="false")):
+            with self.assertRaises(RuntimeError):
+                denial(status)
 
 
 class Workflow(unittest.TestCase):

@@ -46,6 +46,7 @@ pub(crate) struct Fake {
     status: Mutex<Status>,
     connects: AtomicUsize,
     refuse_connection: AtomicBool,
+    opening_denial: Mutex<Option<tuxt_bluetooth::Denial>>,
     wait_for_agent: AtomicBool,
     hold_after_bond: AtomicBool,
     agent_started: Notify,
@@ -136,9 +137,13 @@ impl Phone for Fake {
         if pair {
             assert!(!s.map);
         }
-        s.permission_required = false;
+        *s = Status::default();
         s.scope = Some(route.scope);
         s.paired = true;
+        if let Some(reason) = self.opening_denial.lock().unwrap().take() {
+            s.deny(reason);
+            return Err(Error::Offline);
+        }
         s.map = true;
         Ok(())
     }

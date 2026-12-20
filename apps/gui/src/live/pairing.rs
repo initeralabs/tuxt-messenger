@@ -180,7 +180,7 @@ impl Live {
                             "Pairing expired or the selection changed. Check paired devices and status before continuing."
                         }
                         Err(_) => {
-                            "Pairing or connection failed. Check paired devices, message permissions and connection status before continuing."
+                            "Setup did not finish. Check the bond and message permissions before continuing."
                         }
                     };
                     ui.tell(message);

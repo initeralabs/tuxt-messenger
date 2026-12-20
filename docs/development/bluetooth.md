@@ -23,8 +23,13 @@ The BlueZ adapter and RFCOMM setup derive from the MPL-2.0 M1 runner.
   Pair, before MAP setup. Existing bonds skip agent registration. A bond
   appearing during discovery requires separate review.
 - Advertise authenticated MNS with the public browse group before pairing.
-  If MAP connection fails, keep the advertisement until retry or disconnect
-  so the user can enable Show Notifications. Explicit reconnect repeats
+  After an explicit opening on a paired phone, retain the pending profile
+  on MAP handshake or folder refusal until disconnect or the next opening
+  so the phone can discover the service for Show Notifications. This exception
+  excludes recovery, local blocking and openings interrupted by suspend.
+  The advertisement alone cannot accept notifications. Start the callback
+  listener before requesting notification registration over MAP. A refused
+  registration drops that listener. Explicit reconnect repeats
   channel discovery and notification registration with a fresh generation.
 - Reject blocked bonds. Verify the RFCOMM peer and socket security on
   MAP, PBAP and MNS connections. Check the callback's BlueZ device. MNS
