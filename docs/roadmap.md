@@ -51,6 +51,8 @@ The [GTK4 application](development/m4.md) uses the shared SDK for onboarding, co
 
 **Future pairing improvement.** After the user confirms the pairing code, prompt them to open Settings → Bluetooth on their iPhone, tap the info button next to the paired computer and enable **Show Notifications** for messaging. Explain that contact sharing is optional.
 
+**Future improvement · Quick phone switching.** At the end of the workday, a user can switch from Work to Personal on the same Linux laptop without restarting Tuxt or pairing again. The composer shows which phone will send the reply, even when the same contact appears on both phones. Only one phone is active at a time. Work conversations and drafts stay with the work phone, and queued messages remain on hold until the user reviews and resumes them.
+
 **Exit when** a new user can pair and text without a terminal, returning users can open cached history offline, and the daemon keeps receiving after GUI exit. Test the two-minute onboarding target, keyboard-only use, narrow tiles and live light/dark Omarchy changes without losing drafts, selection or scroll position.
 
 ## M5 · Complete the Arch release
