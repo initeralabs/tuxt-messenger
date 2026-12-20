@@ -14,6 +14,9 @@ case $1 in
         mkdir -p "$stock"/{tokyo-night,lupine}/backgrounds "$state/current" "$state/theme-backgrounds"
         echo fixture > "$stock/tokyo-night/backgrounds/image"
         echo remembered > "$state/theme-backgrounds/tokyo-night"
+        if [[ ${TUXT_FIXTURE_EDIT:-} == lupine ]]; then
+            echo remembered > "$state/theme-backgrounds/lupine"
+        fi
         for t in tokyo-night lupine; do echo "$t" > "$stock/$t/colors.toml"; done
         omarchy() {
             echo "$3" > "$c/theme.name"
@@ -49,6 +52,7 @@ for t in tokyo-night lupine; do
     [[ ! -L $file && ( ! -e $file || -f $file ) ]]
 done
 save=$(mktemp -d "$state/.tuxt-theme.XXXXXXXX")
+readlink -f "$image" > "$save/expected"
 for t in tokyo-night lupine; do
     file=$state/theme-backgrounds/$t
     if [[ -f $file ]]; then cp -p "$file" "$save/$t"; fi
@@ -63,23 +67,55 @@ apply_theme() {
     if grep -q 'Theme retint failed' "$save/log"; then echo retint=warning; fi
     [[ $(<"$c/theme.name") == "$1" ]] && cmp -s "$c/theme/colors.toml" "$stock/$1/colors.toml" && cmp -s "$bg" "$image"
 }
+matches_choice() {
+    [[ ! -L $1 ]] || return 1
+    if [[ -f $2 ]]; then
+        [[ -f $1 ]] && cmp -s "$1" "$2"
+    else
+        [[ ! -e $1 ]]
+    fi
+}
 restore() {
-    local status=$? restore_error=0
+    local status=$? restore_error=0 conflict=0 choice lupine_choice=$save/lupine
     trap - EXIT
     # Leave a concurrent user selection alone.
     [[ $(readlink "$bg") == "$image" ]] || exit 3
     # The theme may already have been restored before a later retint failed.
     # Recheck ownership and image contents independently of the command status.
-    if [[ $(<"$c/theme.name") == lupine ]]; then apply_theme tokyo-night || restore_error=$?; fi
+    [[ ! -L $state/theme-backgrounds ]] || exit 3
+    if [[ $(<"$c/theme.name") == lupine ]]; then
+        # Omarchy records the outgoing wallpaper even with SKIP_BACKGROUND.
+        # Preserve edits made during the wait before this second write.
+        file=$state/theme-backgrounds/lupine
+        [[ ! -L $file && ( ! -e $file || -f $file ) ]] || exit 3
+        if ! matches_choice "$file" "$save/lupine"; then
+            conflict=1
+            lupine_choice=$save/edited
+            if [[ -f $file ]]; then cp -p "$file" "$save/edited"; fi
+        fi
+        apply_theme tokyo-night || restore_error=$?
+    fi
     [[ $(<"$c/theme.name") == tokyo-night && $(readlink "$bg") == "$image" ]] || exit 3
     ln -s "$original" "$c/.tuxt-check-$$"
     if ! cmp -s "$c/.tuxt-check-$$" "$image"; then unlink "$c/.tuxt-check-$$"; exit 3; fi
     mv -Tf "$c/.tuxt-check-$$" "$bg"
+    [[ ! -L $state/theme-backgrounds ]] || exit 3
     for t in tokyo-night lupine; do
         file=$state/theme-backgrounds/$t
-        if [[ -f $save/$t ]]; then mv -Tf "$save/$t" "$file"
-        elif [[ -f $file && $(<"$file") == "$image" ]]; then unlink "$file"; fi
+        choice=$save/$t
+        if [[ $t == lupine ]]; then choice=$lupine_choice; fi
+        if matches_choice "$file" "$choice"; then continue; fi
+        if ! matches_choice "$file" "$save/expected"; then
+            conflict=1
+            continue
+        fi
+        if [[ -f $choice ]]; then mv -Tf "$choice" "$file"
+        else unlink "$file"; fi
     done
+    if ((conflict)); then
+        echo preferences=changed backup=retained >&2
+        exit 3
+    fi
     rm -rf -- "$save"
     if [[ $1 == --rehearse ]]; then
         [[ $(readlink "$bg") == "$original" && $(<"$state/theme-backgrounds/tokyo-night") == remembered ]]
@@ -98,4 +134,6 @@ echo theme=lupine wallpaper=verified
 if [[ $1 == --live ]]; then
     echo 'Press Enter to restore Tokyo Night. Automatic restoration in five minutes.'
     read -r -t 300 || true
+elif [[ ${TUXT_FIXTURE_EDIT:-} == tokyo-night || ${TUXT_FIXTURE_EDIT:-} == lupine ]]; then
+    echo edited > "$state/theme-backgrounds/$TUXT_FIXTURE_EDIT"
 fi

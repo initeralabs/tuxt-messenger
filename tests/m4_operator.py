@@ -79,14 +79,35 @@ class OperatorChecks(unittest.TestCase):
     def test_theme_failure_after_both_swaps(self):
         self.theme_cycle(True, 7)
 
-    def theme_cycle(self, fail, expected):
+    def test_concurrent_theme_preferences(self):
+        for theme in ("tokyo-night", "lupine"):
+            with self.subTest(theme=theme):
+                self.theme_cycle(False, 3, theme)
+
+    def theme_cycle(self, fail, expected, edit=""):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(["bash", repo / "tools/m4-theme-cycle.bash", "--rehearse"],
                                     env={"HOME": directory, "TMPDIR": directory, "CI": "1",
                                          "TUXT_FIXTURE_FAIL_AFTER_SWAP": str(int(fail)),
+                                         "TUXT_FIXTURE_EDIT": edit,
                                          "PATH": "/usr/bin:/bin"},
                                     capture_output=True, timeout=10)
             self.assertEqual(result.returncode, expected, result.stderr)
+            if edit:
+                self.assertIn(b"preferences=changed backup=retained", result.stderr)
+                self.assertNotIn(b"wallpaper=restored", result.stdout)
+                state, = Path(directory).iterdir()
+                backup, = state.glob(".tuxt-theme.*")
+                self.assertEqual((backup / edit).read_text(), "remembered\n")
+                self.assertEqual((state / "theme-backgrounds" / edit).read_text(), "edited\n")
+                self.assertEqual((state / "current/theme.name").read_text(), "tokyo-night\n")
+                self.assertEqual((state / "current/background").readlink(),
+                                 state / "current/theme/backgrounds/image")
+                if edit == "lupine":
+                    self.assertEqual((state / "theme-backgrounds/tokyo-night").read_text(), "remembered\n")
+                else:
+                    self.assertFalse((state / "theme-backgrounds/lupine").exists())
+                return
             self.assertIn(b"wallpaper=restored", result.stdout)
             self.assertEqual(list(Path(directory).iterdir()), [])
 

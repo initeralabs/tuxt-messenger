@@ -291,7 +291,11 @@ separate terminal. This requires stock Tokyo Night and a matching packaged
 wallpaper. The runner pins the identical image while Omarchy replaces the
 theme directory. Leave theme and wallpaper settings alone during the check.
 Press Enter in the terminal to restore, or wait five minutes. Verify both
-directions before closing the demo.
+directions before closing the demo. If a remembered wallpaper choice changes
+during the wait, the runner preserves the edit and reports
+`preferences=changed backup=retained` with exit status 3. Inspect the original
+choice privately in the run's `~/.local/state/omarchy/.tuxt-theme.*` directory
+before deciding whether to restore it.
 
 ## M4 shared contacts on the existing bond
 
