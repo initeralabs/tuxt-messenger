@@ -20,7 +20,7 @@ The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-
 | Start here | What it covers |
 | --- | --- |
 | [Product specification](docs/product/specification.md) | Installation, pairing, daily use and limitations |
-| [Visual design](docs/product/design.md) | Classic layout, keyboard access, Omarchy themes and toolkit evaluation |
+| [Visual design](docs/product/design.md) | Classic layout, [app icon (SVG)](packaging/desktop/org.tuxt.Messenger.svg), keyboard access, Omarchy themes and toolkit evaluation |
 | [Roadmap](docs/roadmap.md) | Implementation order, dependencies and release criteria |
 | [Classic desktop preview](docs/development/m4.md) | GUI setup, safety, checkpoint evidence and limitations |
 | [M3 preview](docs/development/m3-preview.md) | CLI setup, compatibility evidence and remaining validation |
