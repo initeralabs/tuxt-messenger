@@ -340,18 +340,16 @@ impl Live {
             "Offline"
         };
         let previous = self.status.text();
-        self.status.set_text(&format!(
-            "Phone …{} · {state}{}",
-            suffix(id),
-            if s["gap"] == true {
-                " · History may be incomplete"
-            } else {
-                ""
-            }
-        ));
+        let summary = if s["gap"] == true {
+            format!("{state} · History may be incomplete")
+        } else {
+            state.to_owned()
+        };
+        self.status
+            .set_text(&format!("Phone …{} · {summary}", suffix(id)));
         if previous != self.status.text() {
-            self.status
-                .announce(state, gtk::AccessibleAnnouncementPriority::Medium);
+            // The sidebar may be hidden in a narrow conversation or collapsed rail.
+            self.announce(&summary);
         }
     }
 

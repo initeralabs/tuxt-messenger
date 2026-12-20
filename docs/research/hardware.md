@@ -12,6 +12,31 @@ queued item and suppressed conflicting contact names. Those changes were
 verified with synthetic fixtures only. The following recovery checks
 used the reviewed M4 development build and a disposable encrypted store.
 
+## M4 Orca and keyboard check
+
+On 2026-12-19 the operator tested a build based on 8518226 with local
+accessibility changes. GNOME Orca 51.2, Speech Dispatcher 0.12.1 and
+eSpeak NG 1.52 ran from verified Arch packages on a private accessibility
+bus. Both windows used synthetic data. No host reader settings, history,
+Bluetooth service or real phone were involved.
+
+- In the demo, F8 spoke the draft, conversation and synthetic destination.
+  Enter inserted a newline. Ctrl+F, Tab and Space identified the search
+  field, result and read-only explanation. The group had no editor.
+  Both lines survived switching back. Shift+Tab and Tab moved visible
+  focus and returned to the draft with usable speech.
+- In a separate window using production GTK status widgets and a simulated
+  SDK session, the operator heard Connected, Offline with a history gap
+  warning, then Connected again. Queued, Accepted by phone and Unknown
+  outcome with the do-not-resend warning were clear. These were displayed
+  examples. The fixture counted zero submissions.
+
+Separately, headless testing detected missing status speech and a race
+when Enter preceded search results. Window announcements and waiting for
+matching results passed repeat synthetic checks. This covers the tested
+flows on one desktop. It does not establish screen reader coverage of
+pairing, every dialog, real phone events or other desktop environments.
+
 ## M4 automatic reconnect
 
 On 2026-12-19 the operator disconnected just the existing bond from

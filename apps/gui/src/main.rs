@@ -152,6 +152,7 @@ struct Thread {
 impl Thread {
     fn new(item: &Conversation) -> Self {
         let row = Button::new();
+        name(&row, item.name);
         row.add_css_class("flat");
         row.add_css_class("thread");
         let info = column(0, 4);
@@ -207,7 +208,10 @@ impl Thread {
         }
         let history = scroll(&messages);
         history.set_focusable(true);
-        name(&history, "Message history");
+        name(
+            &history,
+            &format!("Message history for {} · {destination}", item.name),
+        );
         page.append(&history);
         let footer = column(16, 8);
         let editor = match item.route {
@@ -220,7 +224,10 @@ impl Thread {
                     .left_margin(12)
                     .right_margin(12)
                     .build();
-                name(&editor, &format!("Message draft for {}", item.name));
+                name(
+                    &editor,
+                    &format!("Message draft for {} · {destination}", item.name),
+                );
                 let frame = scroll(&editor);
                 frame.set_vexpand(false);
                 frame.set_min_content_height(72);
@@ -448,7 +455,7 @@ impl Shell {
             if t.editor.is_some() {
                 "Conversation opened"
             } else {
-                "Read only conversation"
+                "Read only conversation. Replies are unavailable."
             },
             gtk::AccessibleAnnouncementPriority::Medium,
         );
@@ -489,6 +496,11 @@ mod interaction_tests {
     #[ignore = "requires isolated display"]
     fn interaction() {
         gtk::init().unwrap();
+        match std::env::var("TUXT_ORCA_EXAMPLES").as_deref() {
+            Ok("--rehearse") => return live::speech_examples(true),
+            Ok("--statuses") => return live::speech_examples(false),
+            _ => {}
+        }
         theme::check_reload();
         let window = gtk::Window::builder()
             .title("Interaction")
