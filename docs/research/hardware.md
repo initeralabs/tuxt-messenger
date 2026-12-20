@@ -6,6 +6,13 @@
 
 ## M4 evidence scope
 
+The [permission guidance candidate](../development/m4.md#classic-candidate-verification)
+has synthetic evidence only. The earlier first pairing reached a bond at
+87 seconds and refusal at 88 seconds. Its separate successful profile check
+used the existing bond. Neither measures a first launch to composer.
+Preserve both working bonds. No unpaired fixture or live session was
+authorized for this candidate.
+
 The following observations cover development builds on one existing
 bond. The final review added daemon-side approval checks for the exact
 queued item and suppressed conflicting contact names. Those changes were

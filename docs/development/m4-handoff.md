@@ -9,6 +9,41 @@ for every live session, real send, reply, retry or queue entry. Never retry
 an uncertain submission. Review the original receipt read-only. Keep all
 private input and output off chat and command lines.
 
+## Resume from the local candidate
+
+M4 remains open. See [candidate evidence](m4.md#classic-candidate-verification)
+for the exact revision and reproduction. The implementation is `a45ce6f`,
+the tested build is `e170e9aa46ab77dcdc94b242ec76e544eddb3a17` and
+`e846c31` adds the separate GUI-only account check. The local archives
+are under `target/e170e9a/`. Rebuild if absent. Do not publish or push
+without authorization. Hosted Rust and license checks need the exact
+candidate on the remote. Revalidate if shipping another revision.
+
+1. **Required first launch.** No fresh fixture authorization recorded.
+   Preserve all existing bonds. Follow [independent acceptance](m4.md#remaining-independent-acceptance)
+   on a genuinely unpaired phone. Record launch to composer separately
+   from profiles and any separately authorized first text. Check comparison,
+   private speech, keyboard traversal, refusal, timeout, cancellation,
+   agent cleanup and default agent continuity independently. Stop on loss
+   or denial. Reuse only a verified bond with new authorization.
+2. **Installed integration.** Earlier receipt and activation passed separately.
+   The roadmap calls the combined experience a follow-up. This acceptance
+   pass still requires [one installed check](desktop.md#combined-installed-check).
+   Obtain approval for installation and the service session. Check a booted
+   manager's package hook and startup. Obtain separate permission before
+   arranging one inbound message. No outbound retest is needed.
+3. **Recommended follow-ups.** After authorization, check wake with selection
+   and draft intact, automatic sync without duplicates, then manual pause
+   across wake with zero dispatch. Check launcher, automatic keyring access
+   and offline history at the visible Omarchy password greeter. For passwordless
+   startup verify hidden history and explicit unlock guidance until unlocked.
+   These remain separate from the earlier headless password login results.
+4. **Deferred.** Two real phones remain unverified. Current coverage uses
+   one physical phone and a synthetic alternative. Quick switching and
+   nicknames stay outside M4. Keep M5 closed until acceptance is recorded.
+
+## Earlier evidence
+
 - Existing-bond background arrival, offline search and an immediate GUI
   iMessage passed. The recipient reported one copy. The disposable
   submission session finished paused with an empty outbox. Do not repeat.
