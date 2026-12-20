@@ -251,8 +251,32 @@ The locked workspace passed 266 tests with three ignored. Formatting,
 strict Clippy, debug builds, isolated alert and routing rehearsals and
 offline Arch packaging with strict attribution passed. The rebuilt CLI
 and GUI executables matched the earlier candidate. The updated daemon
-was not installed. The ordinary service test above remains evidence for
+was not installed during the synthetic check. The ordinary service test above remains evidence for
 the earlier build only.
+
+## M4 live installed notification activation
+
+On 2026-12-19 PST the operator replaced the three Arch 0.1.0-4 packages
+on Omarchy. The installed executables matched the pinned archives from
+`0e84050337feb7b68e610a7f5714bc370596a103`. The user service started
+paused with an empty outbox and Private previews. The [installed monitor](../../tools/m4-installed-receive.bash)
+at `566442f` privately verified the existing bond. BlueZ resolution,
+secure MAP, MNS and a completed inbox scan passed. The operator confirmed
+selection and privacy, then closed Classic.
+
+One separately authorized incoming message advanced the sequence once.
+The latest page had one new direct item. The operator clicked one generic
+popup and confirmed that the correct conversation opened without manual
+selection. The monitor observed launch and the GUI still open after
+22 seconds. The operator noticed a delay between window display and
+conversation display. No physical latency measurement was taken.
+
+After pause the installed CLI found the latest item once in offline search.
+The operator reopened Classic normally and confirmed no stale navigation.
+History retained generic alerts without sender or message details. The
+service stayed active with no restart, login startup disabled, profiles
+disconnected and outbox empty. No outbound submission, queue entry,
+contact import, pairing or retry occurred. No repeat is authorized.
 
 ## M4 installed notification routing
 

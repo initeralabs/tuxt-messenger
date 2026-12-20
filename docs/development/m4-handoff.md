@@ -26,17 +26,13 @@ candidate on the remote. Revalidate if shipping another revision.
    private speech, keyboard traversal, refusal, timeout, cancellation,
    agent cleanup and default agent continuity independently. Stop on loss
    or denial. Reuse only a verified bond with new authorization.
-2. **Installed integration.** [Ordinary installed reception](../research/hardware.md#m4-ordinary-installed-reception)
-   passed after the approved backup and migration. One authorized direct
-   item was stored after GUI exit and found offline. One generic alert
-   appeared. The operator missed the click and the transient alert left
-   no history entry. The [generic history fix](../research/hardware.md#m4-generic-notification-retention)
-   passed a synthetic alert check on Omarchy. The updated archives are in
-   `target/0e84050/` at the same package version. Use the installer’s
-   `--update` option for this replacement and verify with `--check-installed-update`. Live activation remains open. The session ended
-   paused with an empty outbox. Keep the packages, encrypted backup and
-   existing keyring intact. No repeat is authorized. See the
-   [installed procedure](desktop.md#installed-operator-procedure).
+2. **Installed integration passed.** The [first check](../research/hardware.md#m4-ordinary-installed-reception)
+   verified migration and receipt. After the [generic history fix](../research/hardware.md#m4-generic-notification-retention),
+   the [live installed retest](../research/hardware.md#m4-live-installed-notification-activation)
+   passed delivery to the intended conversation, private history and
+   offline reopening on `0e84050`. Keep the installed service paused,
+   preserve the backup and keyring, and do not repeat the message.
+   See the [installed procedure](desktop.md#installed-operator-procedure).
 3. **Recommended follow-ups.** After authorization, check wake with selection
    and draft intact, automatic sync without duplicates, then manual pause
    across wake with zero dispatch. Check launcher, automatic keyring access
@@ -106,8 +102,7 @@ candidate on the remote. Revalidate if shipping another revision.
   passed with synthetic data. [Installed notification routing](../research/hardware.md#m4-installed-notification-routing)
   passed on a private activation bus with synthetic threads. [Installed notification history
   and lock privacy](../research/hardware.md#m4-installed-notification-privacy)
-  passed on Omarchy with synthetic alerts. Live phone routing into the
-  installed GUI remains open.
+  passed on Omarchy with synthetic alerts. The subsequent live activation result is above.
 - [Clean-account Arch validation](m4.md#isolated-arch-account) passed for
   clean install, M3 upgrade, reinstall and removal with a disposable user
   and synthetic history. The systemd hook skipped live manager reload.
