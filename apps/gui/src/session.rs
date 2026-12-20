@@ -297,7 +297,11 @@ pub(crate) mod fixture {
                 Method::Status => json!({"locked":false,"revision":rev,"sequence":0,"paused":true}),
                 Method::Devices if rev == 2 => json!({"revision":rev,"devices":[]}),
                 Method::Discover { scan: true } if rev == 2 => {
-                    json!({"revision":rev,"devices":[{"name":"Test","locator":"Fixture","paired":false,"device_id":null}]})
+                    json!({"revision":rev,"incomplete":true,"devices":[
+                        {"name":"Test","locator":"Fixture","paired":false,"signal":true,"phone_class":true,"device_id":null},
+                        {"name":"Test","locator":"Other","paired":false,"signal":false,"device_id":null},
+                        {"name":"","locator":"Saved","paired":true,"device_id":null}
+                    ]})
                 }
                 Method::SaveDevice { locator } if locator == "Fixture" && rev == 2 => {
                     json!({"revision":rev,"device_id":ID})

@@ -978,8 +978,20 @@ pub(super) fn exercise() {
             .as_ref()
             .is_some_and(|w| find(w.upcast_ref(), label).is_some())
     };
-    wait_for(|| dialog_has("Fixture · New\nTest"));
-    click("Fixture · New\nTest");
+    let choice = "Phone · Unpaired · Signal detected\nFixture\nTest";
+    wait_for(|| dialog_has(choice));
+    let summary = gtk::prelude::GtkWindowExt::focus(ui.dialog.borrow().as_ref().unwrap())
+        .and_then(|widget| widget.first_child())
+        .and_downcast::<Label>();
+    assert!(summary.is_some_and(|label| label.text().contains("incomplete")));
+    assert!(dialog_has(
+        "Device · Unpaired · Signal unknown\nOther\nTest"
+    ));
+    assert!(dialog_has(
+        "Device · Paired · Signal unknown\nSaved\nName unavailable"
+    ));
+    assert_eq!(REVISION.load(SeqCst), 2);
+    click(choice);
     wait_for(|| ui.current(3) && dialog_has("Pair or reuse and connect"));
     assert_eq!(PAIRS.load(SeqCst), 0);
     click("Pair or reuse and connect");

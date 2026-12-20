@@ -459,7 +459,7 @@ impl Live {
             b.set_sensitive(!selected);
             panel.append(&b);
         }
-        panel.append(&wrapped("Keep the phone discoverable. Compare the code in Tuxt with your phone. Cancel if they differ. Enable message notifications on the phone.","body"));
+        panel.append(&wrapped("Keep Settings → Bluetooth open on your unlocked iPhone during the 20-second scan. Compare both codes before approving. Cancel if they differ.","body"));
         for (title, scan) in [("Show paired phones", false), ("Scan nearby", true)] {
             panel.append(&button(
                 title,
@@ -474,7 +474,15 @@ impl Live {
 
     fn discover(self: &Rc<Self>, revision: i64, scan: bool) {
         let results = self.panel("Choose a phone");
-        results.append(&label("Looking for phones…", "heading"));
+        let progress = if scan {
+            "Scanning for 20 seconds… Keep Settings → Bluetooth open on the phone while Tuxt checks device names."
+        } else {
+            "Checking paired devices…"
+        };
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        results.append(&spinner);
+        results.append(&wrapped(progress, "heading"));
         session::run(
             session::call(Some(revision), Method::Discover { scan }),
             glib::clone!(
@@ -487,65 +495,85 @@ impl Live {
                         return;
                     }
                     clear(&results);
-                    let v = match response {
+                    let response = response.as_ref().map_err(|e| *e).and_then(|value| {
+                        if value["revision"] != revision {
+                            return Err(Error::Expired);
+                        }
+                        Ok((
+                            session::array(value, "devices")?,
+                            value["incomplete"] == true,
+                        ))
+                    });
+                    let (devices, incomplete) = match response {
                         Ok(v) => v,
-                        Err(e) => {
-                            results.append(&wrapped(session::explain(e), "body"));
+                        Err(error) => {
+                            let text = if scan && error == Error::Unavailable {
+                                "Bluetooth scan did not complete. Check that Bluetooth is on and Classic discovery is available."
+                            } else {
+                                session::explain(error)
+                            };
+                            results.append(&wrapped(text, "body"));
+                            results.announce(text, gtk::AccessibleAnnouncementPriority::Medium);
                             return;
                         }
                     };
+                    let summary = if incomplete {
+                        "Some devices could not be checked. This list is incomplete."
+                    } else if scan && !devices.iter().any(|d| d["paired"] == false) {
+                        "No unpaired devices found. Keep Settings → Bluetooth open on the phone during discovery."
+                    } else if devices.is_empty() {
+                        "No paired devices found."
+                    } else if scan {
+                        "Scan complete. Cached devices may also appear."
+                    } else {
+                        "Paired devices"
+                    };
+                    let heading = Box::new(Vertical, 0);
+                    heading.append(&wrapped(summary, "heading"));
+                    name(&heading, summary);
+                    heading.set_focusable(true);
+                    results.append(&heading);
+                    heading.grab_focus();
+
+                    if devices.is_empty() {
+                        return;
+                    }
                     results.append(&wrapped(
-                        "Verify the phone and address. A replacement or lost bond may have a different owner. Selecting saves the phone before pairing.",
+                        "Compare the full Bluetooth address privately with your phone. Names, device types and signal can be misleading. If unsure, close this window. Selecting saves the device before pairing.",
                         "body",
                     ));
-                    if let Ok(devices) = session::array(&v, "devices") {
-                        for device in devices {
-                            let Some(locator) = device["locator"].as_str().map(str::to_owned)
-                            else {
-                                continue;
-                            };
-                            let title = format!(
-                                "{} · {}\n{}",
-                                locator,
-                                if device["paired"] == true {
-                                    "Paired"
-                                } else {
-                                    "New"
-                                },
-                                device["name"]
-                                    .as_str()
-                                    .unwrap_or("Phone")
-                                    .chars()
-                                    .filter(|c| !c.is_control())
-                                    .take(32)
-                                    .collect::<String>()
-                            );
-                            let saved = device["device_id"].as_str().map(str::to_owned);
-                            let selected = ui.data.borrow().as_ref().and_then(Snapshot::selected)
-                                == saved.as_deref()
-                                && saved.is_some();
-                            let b = button(
-                                &title,
-                                glib::clone!(
-                                    #[weak]
-                                    ui,
-                                    move || {
-                                        if selected {
-                                            ui.review(Some(locator.clone()), 100);
-                                        } else {
-                                            ui.save_phone(revision, locator.clone());
-                                        }
+                    for device in devices {
+                        let Some(locator) = device["locator"].as_str().map(str::to_owned) else {
+                            continue;
+                        };
+                        let Some(paired) = device["paired"].as_bool() else {
+                            continue;
+                        };
+                        let title = candidate_title(device, &locator, paired, scan);
+                        let saved = device["device_id"].as_str().map(str::to_owned);
+                        let selected = ui.data.borrow().as_ref().and_then(Snapshot::selected)
+                            == saved.as_deref()
+                            && saved.is_some();
+                        let b = button(
+                            &title,
+                            glib::clone!(
+                                #[weak]
+                                ui,
+                                move || {
+                                    if selected {
+                                        ui.review(Some(locator.clone()), 100);
+                                    } else {
+                                        ui.save_phone(revision, locator.clone());
                                     }
-                                ),
-                            );
-                            results.append(&b);
+                                }
+                            ),
+                        );
+                        if let Some(label) = b.child().and_downcast::<Label>() {
+                            label.set_wrap(true);
+                            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                            label.set_xalign(0.);
                         }
-                        if devices.is_empty() {
-                            results.append(&wrapped(
-                                "No phones found. Check Bluetooth and try again.",
-                                "body",
-                            ));
-                        }
+                        results.append(&b);
                     }
                 }
             ),
@@ -729,6 +757,28 @@ impl Live {
             ),
         );
     }
+}
+
+fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> String {
+    let state = if paired { "Paired" } else { "Unpaired" };
+    let signal = if !scan {
+        ""
+    } else if device["signal"] == true {
+        " · Signal detected"
+    } else {
+        " · Signal unknown"
+    };
+    let kind = if device["phone_class"] == true {
+        "Phone"
+    } else {
+        "Device"
+    };
+    let name = device["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Name unavailable");
+    format!("{kind} · {state}{signal}\n{locator}\n{name}")
 }
 
 fn suffix(id: &str) -> &str {

@@ -368,17 +368,26 @@ impl Service {
                 let current = store.registry().await.map_err(storage)?;
                 session.validate(&current, &Method::Discover { scan })?;
                 let devices = found
+                    .devices
                     .into_iter()
                     .map(|device| {
                         let saved = current
                             .routes
                             .iter()
                             .find(|route| route.locator.eq_ignore_ascii_case(&device.locator));
-                        json!({"locator":device.locator,"name":device.name,"paired":device.paired,
-                        "device_id":saved.map(|route|route.scope.device.to_string())})
+                        json!({
+                            "locator": device.locator,
+                            "name": device.name,
+                            "paired": device.paired,
+                            "signal": device.signal,
+                            "phone_class": device.phone_class,
+                            "device_id": saved.map(|route|route.scope.device.to_string())
+                        })
                     })
                     .collect::<Vec<_>>();
-                Ok(json!({"devices":devices,"revision":current.revision}))
+                Ok(
+                    json!({"devices":devices,"revision":current.revision,"incomplete":found.incomplete}),
+                )
             }
             Method::CancelPair { .. } => {
                 let cancel = self.pairing.lock().await.take().ok_or(Error::NotFound)?;

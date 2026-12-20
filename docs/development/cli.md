@@ -114,7 +114,12 @@ GUI-only SDK additions to v2 require a matching daemon build.
   The code stays out of the answer. A negative answer or socket closure
   cancels. Prompts expire after at most 30 seconds. The final success
   contains connected and revision. Never replay a lost response.
-- `devices.discover` takes a scan flag. `devices.cancel_pair` takes the
+- `devices.discover` takes a scan flag. The reply includes the selection
+  revision, devices and an `incomplete` flag. A device’s `signal` flag indicates
+  an available signal sample during active discovery. The `phone_class` flag
+  reflects Bluetooth device class. Missing hints are unknown. Neither hint
+  proves identity or MAP support. Keep these fields private.
+- `devices.cancel_pair` takes the
   current selection revision on a separate socket for legacy CLI pairing. Neither grants consent
   to connect or submit.
 

@@ -5,7 +5,7 @@
 mod agent;
 pub use agent::{Confirmation, Prompt};
 mod discovery;
-pub use discovery::{Candidate, candidates};
+pub use discovery::{Candidate, Discovery, candidates};
 mod inbox;
 mod sdp;
 #[cfg(test)]

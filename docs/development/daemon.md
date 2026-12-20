@@ -31,9 +31,11 @@ remains read-only. Trusted directory ancestors and a trusted user session
 are essential.
 
 `devices.discover` with `scan=false` lists existing unblocked bonds.
-An explicit scan also includes cached and nearby candidates. BlueZ
-discovery runs for up to six seconds, with a 15-second overall deadline
-and at most 256 candidates examined. This list can include other devices.
+An explicit scan requests a 20-second Classic inquiry. The provider
+deadline is 35 seconds for a scan and 15 seconds for the passive list.
+Tuxt checks at most 256 devices from the final snapshot, prioritizing
+addresses absent from the initial cache. The reply marks truncated or
+partially unreadable lists as incomplete. Other devices may appear.
 Treat remote names as untrusted display data. Verify the phone and matching
 agent codes before pairing. Saving and selecting a route leaves it paused.
 Explicit Pair accepts only a matching locator on the selected route or

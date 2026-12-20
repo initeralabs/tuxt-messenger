@@ -101,20 +101,27 @@ impl Phone for Fake {
     fn status(&self) -> Status {
         *self.status.lock().unwrap()
     }
-    async fn discover(&self, scan: bool) -> Result<Vec<tuxt_bluetooth::Candidate>, Error> {
+    async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         let mut candidates = vec![tuxt_bluetooth::Candidate {
             locator: token(),
             name: token(),
             paired: true,
+            signal: false,
+            phone_class: false,
         }];
         if scan && let Some(locator) = self.candidate.clone() {
             candidates.push(tuxt_bluetooth::Candidate {
                 locator,
                 name: token(),
                 paired: false,
+                signal: true,
+                phone_class: true,
             });
         }
-        Ok(candidates)
+        Ok(tuxt_bluetooth::Discovery {
+            devices: candidates,
+            incomplete: scan,
+        })
     }
     async fn connect(&self, route: &Route, pair: bool) -> Result<(), Error> {
         if pair && self.wait_for_agent.load(Ordering::Acquire) {

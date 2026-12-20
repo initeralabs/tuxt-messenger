@@ -674,6 +674,7 @@ async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
     assert!(
         bonds["devices"].as_array().unwrap().len() == 1 && bonds["devices"][0]["paired"] == true
     );
+    assert!(bonds["incomplete"] == false && bonds["devices"][0]["signal"] == false);
     let saved = a
         .call(Method::SaveDevice {
             locator: locator.clone(),
@@ -682,6 +683,11 @@ async fn discover_saved_and_cancel_an_explicit_pair_from_another_socket() {
         .unwrap();
     let id = saved["device_id"].as_str().unwrap();
     let scan = b.call(Method::Discover { scan: true }).await.unwrap();
+    assert!(
+        scan["incomplete"] == true
+            && scan["devices"][1]["signal"] == true
+            && scan["devices"][1]["phone_class"] == true
+    );
     assert!(scan["devices"][1]["device_id"] == id && scan["devices"][1]["paired"] == false);
     a.call(choose(id, 1)).await.unwrap();
     let mut third = another(base.path()).await;
