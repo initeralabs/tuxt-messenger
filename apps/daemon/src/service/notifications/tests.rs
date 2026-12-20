@@ -65,7 +65,19 @@ impl ScreenSaver {
     }
 }
 
-struct Notifications(mpsc::UnboundedSender<String>, bool);
+struct Alert {
+    body: String,
+    transient: bool,
+}
+
+impl Alert {
+    fn check(self, expected: &str, transient: bool) {
+        assert!(self.body == expected);
+        assert_eq!(self.transient, transient);
+    }
+}
+
+struct Notifications(mpsc::UnboundedSender<Alert>, bool);
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
@@ -90,22 +102,28 @@ impl Notifications {
             } else {
                 !actions.is_empty()
             })
-            || hints.len() != 1
-            || hints.get("transient").and_then(|v| bool::try_from(v).ok()) != Some(true)
+            || (!hints.is_empty()
+                && (hints.len() != 1
+                    || hints.get("transient").and_then(|v| bool::try_from(v).ok()) != Some(true)))
             || expiry != 5000
         {
             return Err(zbus::fdo::Error::InvalidArgs(
                 "Unexpected alert fields".into(),
             ));
         }
-        self.0.send(body).unwrap();
+        self.0
+            .send(Alert {
+                body,
+                transient: !hints.is_empty(),
+            })
+            .unwrap();
         Ok(1)
     }
 }
 
 async fn check(
     client: &Connection,
-    alerts: &mut mpsc::UnboundedReceiver<String>,
+    alerts: &mut mpsc::UnboundedReceiver<Alert>,
     mode: &str,
     message: &tuxt_core::Message,
     expected: &str,
@@ -115,7 +133,10 @@ async fn check(
     })
     .await
     .unwrap();
-    assert!(alerts.try_recv().unwrap() == expected);
+    alerts
+        .try_recv()
+        .unwrap()
+        .check(expected, mode != "private");
     assert!(alerts.is_empty());
 }
 
@@ -148,6 +169,8 @@ async fn desktop_receives_only_opted_in_previews_when_unlocked() {
         suspected_group: false,
     });
 
+    // Private history is generic even without a lock service.
+    check(&client, &mut alerts, "private", &message, PRIVATE).await;
     // The screensaver service is absent.
     for mode in ["sender", "full"] {
         check(&client, &mut alerts, mode, &message, "New message").await;
@@ -177,7 +200,7 @@ async fn desktop_receives_only_opted_in_previews_when_unlocked() {
     })
     .await
     .unwrap();
-    assert!(alerts.try_recv().unwrap() == PRIVATE);
+    alerts.try_recv().unwrap().check(PRIVATE, true);
     locked.store(false, Ordering::Relaxed);
     message.original.suspected_group = true;
     for mode in ["sender", "full"] {
@@ -231,7 +254,7 @@ async fn private_click_opens_once_without_sending_identity_over_the_bus() {
     notify(&client, "private", Some(action), async { Ok(None) })
         .await
         .unwrap();
-    assert!(alerts.try_recv().unwrap() == PRIVATE);
+    alerts.try_recv().unwrap().check(PRIVATE, false);
     for (alert, key) in [(2u32, "default"), (1, "reply"), (1, "default")] {
         desktop
             .emit_signal(
@@ -349,7 +372,7 @@ async fn operator_desktop_alert() {
     .await
     .unwrap();
     if mode == "fixture" {
-        assert!(alerts.try_recv().unwrap() == PRIVATE);
+        alerts.try_recv().unwrap().check(PRIVATE, false);
         application
             .emit_signal(
                 None::<&str>,
@@ -495,7 +518,7 @@ async fn operator_gui_routing() {
         .await
         .unwrap();
         if fixture {
-            assert!(alerts.try_recv().unwrap() == PRIVATE);
+            alerts.try_recv().unwrap().check(PRIVATE, false);
             desktop
                 .emit_signal(
                     None::<&str>,
@@ -569,7 +592,7 @@ async fn operator_gui_routing() {
         .await
         .unwrap();
         if fixture {
-            assert!(alerts.try_recv().unwrap() == PRIVATE);
+            alerts.try_recv().unwrap().check(PRIVATE, locked);
         } else {
             fs::write(Path::new(&root).join("submitted"), []).unwrap();
         }
