@@ -7,7 +7,9 @@
 .tuxt .sidebar entry.search { margin: 0 12px; border-radius: 12px; padding: 3px 10px; }
 .tuxt .thread { border-radius: 12px; padding: 10px; margin: 0 5px; border: none; }
 .tuxt .active { background-color: alpha(currentColor, .11); box-shadow: inset 3px 0 currentColor; }
-.tuxt .status { padding: 14px 16px; border-top: 1px solid alpha(currentColor,.15); }
+.tuxt .status, .tuxt .phone-menu > button { padding: 14px 16px; border-top: 1px solid alpha(currentColor,.15); }
+.tuxt .phone-menu > button { border-radius: 0; }
+.tuxt .phone-menu > button:hover, .tuxt .phone-menu > button:checked { background: alpha(currentColor, .09); }
 .tuxt .thread-header { padding: 13px 16px; border-bottom: 1px solid alpha(currentColor,.15); }
 .tuxt .avatar { min-width: 2.65em; min-height: 2.65em; border-radius: 50%; font-weight: bold; }
 .tuxt .tone-0 { background: #392b49; color: #d1b3eb; }
@@ -38,11 +40,11 @@
 .classic .tuxt .thread:hover { background: #292d3a; }
 .classic .tuxt .thread.active { background: #1e2239; box-shadow: inset 3px 0 #4c5bd6; }
 .classic .tuxt .send, .classic .tuxt .outgoing { background: #4c5bd6; color: white; }
-.classic .tuxt .muted, .classic .tuxt .caption, .classic .tuxt .placeholder, .classic .tuxt .status { color: #adb5ca; }
+.classic .tuxt .muted, .classic .tuxt .caption, .classic .tuxt .placeholder, .classic .tuxt .status, .classic .tuxt .phone-menu > button { color: #adb5ca; }
 .classic .tuxt .bubble .caption { color: inherit; }
 .classic .tuxt .connected { color: #28b47d; }
 .classic .tuxt .error { color: #ff9999; }
 .classic .tuxt entry.search { background: #17191f; color: #eff1fc; border: 1px solid #343743; box-shadow: none; }
-.classic .tuxt .status, .classic .tuxt .thread-header, .classic .tuxt .composer { border-color: #343743; }
+.classic .tuxt .status, .classic .tuxt .phone-menu > button, .classic .tuxt .thread-header, .classic .tuxt .composer { border-color: #343743; }
 .classic .tuxt > separator { background: #343743; }
 .classic .tuxt .composer:focus-within, .classic .tuxt entry.search:focus-within, .classic .tuxt .thread:focus-visible { outline: 2px solid #8896ff; }

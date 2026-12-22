@@ -37,9 +37,10 @@ local to this process. Never retry an uncertain submission.
 Install the matching daemon and GUI. Open Tuxt Messenger, start the user service
 and set up encrypted history with an unlocked Secret Service on first use.
 For an existing history, unlock the original keyring. Starting the ordinary
-service can resume previously authorized work. Use Phone and settings to
-choose a saved phone, review the outbox before connecting or enable startup
-at login. Pairing needs a running desktop Bluetooth agent. Check the device
+service can resume previously authorized work. Click the phone status at the
+bottom of the conversation list to open **Phone and settings**. From there
+you can choose a saved phone, review the outbox before connecting or
+enable startup at login. Pairing needs a running desktop Bluetooth agent. Check the device
 and matching codes privately, allow notifications on the phone and enable
 optional contact sharing separately. Do not reuse a lost bond for another
 phone. Closing the window leaves the daemon running.

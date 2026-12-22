@@ -126,6 +126,22 @@ pub struct Live {
     drafts: RefCell<compose::Drafts>,
 }
 
+pub(super) fn status_button(dot: &Label, status: &Label) -> gtk::MenuButton {
+    let row = Box::new(gtk::Orientation::Horizontal, 10);
+    status.set_hexpand(true);
+    row.append(dot);
+    row.append(status);
+    row.append(&gtk::Image::from_icon_name("pan-up-symbolic"));
+    let button = gtk::MenuButton::builder()
+        .direction(gtk::ArrowType::Up)
+        .has_frame(false)
+        .hexpand(true)
+        .build();
+    button.set_child(Some(&row));
+    button.add_css_class("phone-menu");
+    button
+}
+
 impl Live {
     pub fn mount(window: &gtk::Window) -> Rc<Self> {
         styles(window);
@@ -154,10 +170,7 @@ impl Live {
         sidebar.append(&scroll(&list));
         let status = wrapped("Opening local history…", "body");
         let footer = Box::new(gtk::Orientation::Horizontal, 10);
-        footer.add_css_class("status");
         let dot = label("●", "dot");
-        footer.append(&dot);
-        footer.append(&status);
         sidebar.append(&footer);
         let pane = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
@@ -1419,8 +1432,18 @@ pub(super) fn exercise() {
     // Reverse transition on the same locator. The retained button must
     // now open ordinary review, never request another pairing.
     assert!(ui.status.text().starts_with("Test · "));
-    ui.phones();
-    assert!(dialog_has("Selected Test"));
+    let menu = ui
+        .footer
+        .first_child()
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap();
+    assert!(ui.status.is_ancestor(&menu) && ui.dot.is_ancestor(&menu));
+    assert_eq!(menu.direction(), gtk::ArrowType::Up);
+    let popup = menu.popover().unwrap();
+    menu.emit_activate();
+    wait_for(|| popup.is_mapped());
+    find(popup.upcast_ref(), "Phones").unwrap().emit_clicked();
+    wait_for(|| !popup.is_mapped() && dialog_has("Selected Test"));
     click("Start scan");
     let paired = "Device · Paired · Signal unknown\nFixture\nTest";
     wait_for(|| dialog_has(paired) && dialog_has("Start scan"));

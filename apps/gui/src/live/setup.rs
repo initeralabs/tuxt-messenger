@@ -44,6 +44,9 @@ fn access_guidance(status: &Value) -> String {
 impl Live {
     pub(super) fn controls(self: &Rc<Self>) {
         if receive_only() {
+            self.footer.add_css_class("status");
+            self.footer.append(&self.dot);
+            self.footer.append(&self.status);
             let connect = button(
                 "Connect",
                 glib::clone!(
@@ -127,18 +130,14 @@ impl Live {
             move |_| ui.outbox()
         ));
         self.top.append(&outbox);
-        let settings = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .tooltip_text("Phone and settings")
-            .build();
+        let settings = status_button(&self.dot, &self.status);
+        settings.set_tooltip_text(Some("Phone and settings"));
         name(&settings, "Phone and settings");
         let panel = column(12, 6);
         let popup = gtk::Popover::new();
         popup.set_child(Some(&panel));
         settings.set_popover(Some(&popup));
-        settings.add_css_class("flat");
-        settings.set_valign(gtk::Align::Center);
-        self.top.append(&settings);
+        self.footer.append(&settings);
         for (title, action) in [
             ("Phones", Self::phones as fn(&Rc<Self>)),
             ("Outbox", Self::outbox),

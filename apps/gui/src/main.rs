@@ -365,7 +365,7 @@ impl Shell {
         sidebar.append(&search);
         let list = column(2, 4);
         let pages = gtk::Stack::new();
-        let details = gtk::CheckButton::new();
+        let details = gtk::CheckButton::with_label("Show message times and statuses");
         let threads: Vec<_> = SAMPLE
             .iter()
             .map(|item| Thread::new(item, &details))
@@ -378,9 +378,16 @@ impl Shell {
         empty.set_visible(false);
         list.append(&empty);
         sidebar.append(&scroll(&list));
-        let status = label("●   Demo phone · Offline", "muted");
-        status.add_css_class("status");
-        sidebar.append(&status);
+        let status = label("Demo phone · Offline", "muted");
+        let footer = live::status_button(&label("●", "dot"), &status);
+        footer.set_tooltip_text(Some("Demo settings"));
+        name(&footer, "Demo settings");
+        let popup = gtk::Popover::new();
+        let panel = column(12, 6);
+        panel.append(&details);
+        popup.set_child(Some(&panel));
+        footer.set_popover(Some(&popup));
+        sidebar.append(&footer);
         let detail = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
         back.add_css_class("flat");
