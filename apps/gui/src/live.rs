@@ -91,6 +91,8 @@ pub struct Live {
     search: gtk::SearchEntry,
     open_result: Cell<bool>,
     list: Box,
+    head: Box,
+    brand_title: Label,
     top: Box,
     detail: Box,
     details: gtk::CheckButton,
@@ -152,12 +154,12 @@ impl Live {
         rail.set_tooltip_text(Some("Toggle conversation rail"));
         name(&rail, "Toggle conversation rail");
         let top = Box::new(gtk::Orientation::Horizontal, 6);
-        top.set_hexpand(true);
-        top.append(&brand());
+        let (brand, brand_title) = brand();
         let head = Box::new(gtk::Orientation::Horizontal, 6);
         head.add_css_class("sidebar-head");
         rail.add_css_class("flat");
         rail.set_valign(gtk::Align::Center);
+        head.append(&brand);
         head.append(&top);
         head.append(&rail);
         sidebar.append(&head);
@@ -203,6 +205,8 @@ impl Live {
             search,
             open_result: Cell::default(),
             list,
+            head,
+            brand_title,
             top,
             detail,
             details: gtk::CheckButton::with_label("Show message times and statuses"),
@@ -359,6 +363,12 @@ impl Live {
             .set_visible(!narrow || self.showing.get());
         self.back.set_visible(narrow);
         self.rail.set_visible(!narrow);
+        if rail {
+            self.head.add_css_class("collapsed");
+        } else {
+            self.head.remove_css_class("collapsed");
+        }
+        self.brand_title.set_visible(!rail);
         self.top.set_visible(!rail);
         self.search.set_visible(!rail);
         self.footer.set_visible(!rail);
@@ -1148,9 +1158,33 @@ pub(super) fn exercise() {
             .is_some_and(|v| v.query.is_empty())
     });
     assert!(matches!(*ui.target.borrow(), Some(Target::Isolated(_))));
+    let icon = ui
+        .head
+        .first_child()
+        .unwrap()
+        .first_child()
+        .and_downcast::<gtk::Image>()
+        .unwrap();
+    assert!(icon.paintable().is_some() && icon.is_mapped());
+    let sidebar = ui.split.start_child().unwrap();
+    let wide = sidebar.width();
+    let toggle_width = ui.rail.compute_bounds(&sidebar).unwrap().width();
+    let check_header = || {
+        let logo = icon.compute_bounds(&sidebar).unwrap();
+        let toggle = ui.rail.compute_bounds(&sidebar).unwrap();
+        assert!(logo.width() >= 36. && logo.x() + logo.width() <= toggle.x());
+        assert!((logo.center().y() - toggle.center().y()).abs() <= 1.);
+        assert!(toggle.x() + toggle.width() <= sidebar.width() as f32);
+        assert_eq!(toggle.width(), toggle_width);
+    };
+    check_header();
     ui.rail.emit_clicked();
-    assert!(!ui.search.get_visible());
+    wait_for(|| sidebar.width() == 88 && icon.is_mapped() && ui.rail.is_mapped());
+    assert!(!ui.search.get_visible() && !ui.brand_title.get_visible());
+    check_header();
     ui.rail.emit_clicked();
+    wait_for(|| sidebar.width() == wide && ui.brand_title.is_mapped() && ui.search.is_mapped());
+    check_header();
     ui.list
         .first_child()
         .and_downcast::<Button>()

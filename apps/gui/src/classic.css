@@ -2,6 +2,7 @@
 .tuxt .sidebar, .tuxt .incoming { background-color: alpha(currentColor, .06); }
 .tuxt > separator { min-width: 1px; background: alpha(currentColor,.15); }
 .tuxt .sidebar-head { padding: 13px 14px 5px; }
+.tuxt .sidebar-head.collapsed { padding-left: 4px; padding-right: 4px; }
 .tuxt .brand { font-size: 1.52em; font-weight: 700; }
 .tuxt .heading { font-weight: 600; }
 .tuxt .sidebar entry.search { margin: 0 12px; border-radius: 12px; padding: 3px 10px; }

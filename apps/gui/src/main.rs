@@ -123,7 +123,7 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> ScrolledWindow {
         .build()
 }
 
-fn brand() -> Box {
+fn brand() -> (Box, Label) {
     let row = Box::new(gtk::Orientation::Horizontal, 10);
     row.set_hexpand(true);
     let svg = glib::Bytes::from_static(include_bytes!(
@@ -134,8 +134,9 @@ fn brand() -> Box {
         icon.set_pixel_size(36);
         row.append(&icon);
     }
-    row.append(&label("Tuxt", "brand"));
-    row
+    let title = label("Tuxt", "brand");
+    row.append(&title);
+    (row, title)
 }
 
 fn avatar(title: &str) -> Label {
@@ -355,7 +356,7 @@ impl Shell {
         styles(window);
         let sidebar = column(0, 8);
         sidebar.add_css_class("sidebar");
-        let head = brand();
+        let (head, _) = brand();
         head.add_css_class("sidebar-head");
         sidebar.append(&head);
         let search = gtk::SearchEntry::builder()
