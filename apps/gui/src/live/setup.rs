@@ -140,7 +140,6 @@ impl Live {
         self.footer.append(&settings);
         for (title, action) in [
             ("Phones", Self::phones as fn(&Rc<Self>)),
-            ("Outbox", Self::outbox),
             ("Refresh", Self::refresh),
         ] {
             panel.append(&button(

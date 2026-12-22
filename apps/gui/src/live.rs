@@ -1043,6 +1043,7 @@ pub(super) fn exercise() {
     fn find(widget: &gtk::Widget, title: &str) -> Option<Button> {
         if let Some(button) = widget.downcast_ref::<Button>()
             && (button.label().as_deref() == Some(title)
+                || button.tooltip_text().as_deref() == Some(title)
                 || (title == "Send…" && button.has_css_class("send")))
         {
             return Some(button.clone());
@@ -1203,7 +1204,7 @@ pub(super) fn exercise() {
     click("Queue…");
     click("Authorize send on reconnect");
     wait_for(|| buffer.char_count() == 0);
-    ui.outbox();
+    find(ui.top.upcast_ref(), "Outbox").unwrap().emit_clicked();
     wait_for(|| {
         ui.dialog
             .borrow()
@@ -1442,6 +1443,7 @@ pub(super) fn exercise() {
     let popup = menu.popover().unwrap();
     menu.emit_activate();
     wait_for(|| popup.is_mapped());
+    assert!(find(popup.upcast_ref(), "Outbox").is_none());
     find(popup.upcast_ref(), "Phones").unwrap().emit_clicked();
     wait_for(|| !popup.is_mapped() && dialog_has("Selected Test"));
     click("Start scan");
