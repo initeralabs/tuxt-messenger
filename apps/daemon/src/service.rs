@@ -68,6 +68,7 @@ pub struct Service {
     permission: RwLock<()>,
     pairing: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     discovery: Arc<Mutex<()>>,
+    device_names: Mutex<Option<devices::Names>>,
     // Receive-only validation compares committed local IDs, never phone handles.
     observed: Option<Mutex<std::collections::BTreeSet<Uuid>>>,
 }
@@ -87,6 +88,7 @@ impl Service {
             permission: RwLock::default(),
             pairing: Mutex::default(),
             discovery: Arc::default(),
+            device_names: Mutex::default(),
             observed: None,
         }
     }
@@ -443,7 +445,19 @@ impl Service {
                 Ok(json!({"cancellation_requested":true,"revision":revision}))
             }
             Method::Devices => {
-                let devices=registry.routes.iter().map(|r|json!({"device_id":r.scope.device.to_string(),"selected":Some(r.scope)==registry.selected})).collect::<Vec<_>>();
+                let names = self.saved_names(&registry).await;
+                self.check(tag).await?;
+                let current = store.registry().await.map_err(storage)?;
+                session.validate(&current, &method)?;
+                let revision = current.revision;
+                let devices = current.routes.iter().map(|route| {
+                    let id = route.scope.device;
+                    let mut row = json!({"device_id":id.to_string(),"selected":Some(route.scope)==current.selected});
+                    if let Some(Some(name)) = names.get(&id) {
+                        row["name"] = json!(name);
+                    }
+                    row
+                }).collect::<Vec<_>>();
                 Ok(json!({"revision":revision,"devices":devices}))
             }
             Method::Disconnect => {

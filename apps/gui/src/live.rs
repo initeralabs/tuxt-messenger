@@ -1418,7 +1418,9 @@ pub(super) fn exercise() {
     assert_eq!(RESUMES.load(SeqCst), 0);
     // Reverse transition on the same locator. The retained button must
     // now open ordinary review, never request another pairing.
+    assert!(ui.status.text().starts_with("Test · "));
     ui.phones();
+    assert!(dialog_has("Selected Test"));
     click("Start scan");
     let paired = "Device · Paired · Signal unknown\nFixture\nTest";
     wait_for(|| dialog_has(paired) && dialog_has("Start scan"));

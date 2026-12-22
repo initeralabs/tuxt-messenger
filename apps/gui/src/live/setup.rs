@@ -427,8 +427,10 @@ impl Live {
         } else {
             state.to_owned()
         };
-        self.status
-            .set_text(&format!("Phone …{} · {summary}", suffix(id)));
+        self.status.set_text(&format!(
+            "{} · {summary}",
+            saved_phone_title(&view.devices, id)
+        ));
         if previous != self.status.text() {
             // The sidebar may be hidden in a narrow conversation or collapsed rail.
             self.announce(&summary);
@@ -515,11 +517,11 @@ impl Live {
                 continue;
             };
             let selected = device["selected"] == true;
-            let b = button(
+            let b = phone_button(
                 &format!(
-                    "{} phone …{}",
+                    "{} {}",
                     if selected { "Selected" } else { "Select" },
-                    suffix(&id)
+                    saved_phone_title(&view.devices, &id)
                 ),
                 glib::clone!(
                     #[weak(rename_to=ui)]
@@ -648,7 +650,7 @@ impl Live {
         locator: String,
         title: &str,
     ) -> Button {
-        let b = button(
+        phone_button(
             title,
             glib::clone!(
                 #[weak(rename_to=ui)]
@@ -672,13 +674,7 @@ impl Live {
                     }
                 }
             ),
-        );
-        if let Some(label) = b.child().and_downcast::<Label>() {
-            label.set_wrap(true);
-            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            label.set_xalign(0.);
-        }
-        b
+        )
     }
 
     fn paired_phones(self: &Rc<Self>, revision: i64) {
@@ -1014,6 +1010,42 @@ impl Live {
     }
 }
 
+fn phone_button(title: &str, action: impl Fn() + 'static) -> Button {
+    let b = button(title, action);
+    if let Some(label) = b.child().and_downcast::<Label>() {
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_xalign(0.);
+    }
+    b
+}
+
+fn phone_name(device: &Value) -> Option<&str> {
+    device["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn saved_phone_title(devices: &[Value], id: &str) -> String {
+    fn name(device: &Value) -> &str {
+        phone_name(device).unwrap_or("Unnamed phone")
+    }
+    let Some(device) = devices.iter().find(|d| d["device_id"] == id) else {
+        return "Unnamed phone".into();
+    };
+    let title = name(device);
+    if devices
+        .iter()
+        .any(|other| other["device_id"] != id && name(other) == title)
+    {
+        let suffix = id.get(id.len().saturating_sub(8)..).unwrap_or(id);
+        format!("{title} …{suffix}")
+    } else {
+        title.to_owned()
+    }
+}
+
 fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> String {
     let state = if paired { "Paired" } else { "Unpaired" };
     let signal = if !scan {
@@ -1028,16 +1060,34 @@ fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> S
     } else {
         "Device"
     };
-    let name = device["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Name unavailable");
+    let name = phone_name(device).unwrap_or("Name unavailable");
     format!("{kind} · {state}{signal}\n{locator}\n{name}")
 }
 
-fn suffix(id: &str) -> &str {
-    id.get(id.len().saturating_sub(8)..).unwrap_or(id)
+#[test]
+fn saved_phone_titles_disambiguate_only_when_needed() {
+    use serde_json::json;
+    let mut devices = [
+        json!({"device_id":"one-12345678","name":" Test phone "}),
+        json!({"device_id":"two-87654321"}),
+    ];
+    assert_eq!(saved_phone_title(&devices, "one-12345678"), "Test phone");
+    assert_eq!(saved_phone_title(&devices, "two-87654321"), "Unnamed phone");
+    devices[1]["name"] = json!("Test phone");
+    assert_eq!(
+        saved_phone_title(&devices, "one-12345678"),
+        "Test phone …12345678"
+    );
+    assert_eq!(
+        saved_phone_title(&devices, "two-87654321"),
+        "Test phone …87654321"
+    );
+    devices[0]["name"] = json!("  ");
+    devices[1]["name"] = Value::Null;
+    assert_eq!(
+        saved_phone_title(&devices, "two-87654321"),
+        "Unnamed phone …87654321"
+    );
 }
 
 #[test]

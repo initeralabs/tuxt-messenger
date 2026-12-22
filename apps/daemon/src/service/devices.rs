@@ -1,6 +1,56 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use std::collections::HashMap;
 use tuxt_storage::Registry;
+
+pub(super) struct Names {
+    updated: Instant,
+    by_device: HashMap<Uuid, Option<String>>,
+}
+
+impl Service {
+    // Frontends poll Devices frequently. Only retain hints for saved devices,
+    // including misses, and never delay an explicit scan for a background read.
+    pub(super) async fn saved_names(&self, registry: &Registry) -> HashMap<Uuid, Option<String>> {
+        if registry.routes.is_empty() {
+            return HashMap::new();
+        }
+        let mut cache = self.device_names.lock().await;
+        if let Some(names) = cache.as_ref()
+            && names.updated.elapsed() < Duration::from_secs(5)
+            && registry
+                .routes
+                .iter()
+                .all(|r| names.by_device.contains_key(&r.scope.device))
+        {
+            return names.by_device.clone();
+        }
+
+        // Passive property reads never start an inquiry or change its filter.
+        let found = timeout(Duration::from_millis(500), self.phone.discover(false))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let mut by_device = HashMap::new();
+        for route in &registry.routes {
+            let name = found
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot.devices.iter().find(|device| {
+                        device.paired && device.locator.eq_ignore_ascii_case(&route.locator)
+                    })
+                })
+                .filter(|device| !device.name.is_empty())
+                .map(|device| device.name.clone());
+            by_device.insert(route.scope.device, name);
+        }
+        *cache = Some(Names {
+            updated: Instant::now(),
+            by_device: by_device.clone(),
+        });
+        by_device
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Session {

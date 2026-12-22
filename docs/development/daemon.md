@@ -46,6 +46,11 @@ queued work. The [integration grant](m3-checkpoints.md#desktop-and-access)
 remains read-only. Trusted directory ancestors and a trusted user session
 are essential.
 
+`devices.list` may include a display-only `name` for each saved phone.
+The Classic sidebar and Phones menu use the paired Bluetooth alias, falling
+back to the device name when available. Selection still uses the local ID.
+The CLI omits these names from `tuxt devices` output.
+
 `devices.discover` with `scan=false` lists existing unblocked bonds.
 An explicit scan requests a 20-second Classic inquiry. The provider
 deadline is 35 seconds for a scan and 15 seconds for the passive list.

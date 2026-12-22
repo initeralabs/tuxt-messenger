@@ -463,7 +463,7 @@ pub(crate) mod fixture {
                     }
                 }
                 Method::Devices => {
-                    json!({"revision":rev,"devices":[{"device_id":ID,"selected":true}]})
+                    json!({"revision":rev,"devices":[{"device_id":ID,"selected":true,"name":"Test"}]})
                 }
                 Method::RefreshContactsWithEmail { revision: 1 } => {
                     IMPORTED.store(1, SeqCst);

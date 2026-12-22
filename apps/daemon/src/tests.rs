@@ -52,6 +52,8 @@ pub(crate) struct Fake {
     hold_after_bond: AtomicBool,
     agent_started: Notify,
     candidate: Option<String>,
+    paired_hint: Option<(String, String)>,
+    discoveries: AtomicUsize,
     submissions: AtomicUsize,
     attempts: AtomicUsize,
     uncertain: AtomicBool,
@@ -125,9 +127,14 @@ impl Phone for Fake {
             .map_err(|_| Error::Offline)
     }
     async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
+        self.discoveries.fetch_add(1, Ordering::SeqCst);
+        let (locator, name) = self
+            .paired_hint
+            .clone()
+            .unwrap_or_else(|| (token(), token()));
         let mut candidates = vec![tuxt_bluetooth::Candidate {
-            locator: token(),
-            name: token(),
+            locator,
+            name,
             paired: true,
             signal: false,
             phone_class: false,
