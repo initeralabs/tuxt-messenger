@@ -35,6 +35,13 @@ impl Live {
             "TUXT_SEARCH_KEY",
             (gdk::Key::f, gdk::ModifierType::CONTROL_MASK),
         );
+        let details = shortcut(
+            "TUXT_DETAILS_KEY",
+            (
+                gdk::Key::t,
+                gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+            ),
+        );
         let vim = std::env::var("TUXT_VIM").as_deref() == Ok("1");
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -49,6 +56,8 @@ impl Live {
                     ui.focus_editor();
                 } else if chord == new && !receive_only() {
                     ui.new_message();
+                } else if (key.to_lower(), chord.1) == details {
+                    ui.details.set_active(!ui.details.is_active());
                 } else if chord == search {
                     if ui.collapsed.replace(false) {
                         ui.split.set_position(ui.wide_position.get());

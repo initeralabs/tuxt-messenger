@@ -1,11 +1,48 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 .tuxt .sidebar, .tuxt .incoming { background-color: alpha(currentColor, .06); }
-.tuxt .bubble { padding: 10px 14px; border-radius: 16px; }
-.tuxt .outgoing { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
-.tuxt .thread { border-radius: 10px; padding: 10px; }
+.tuxt > separator { min-width: 1px; background: alpha(currentColor,.15); }
+.tuxt .sidebar-head { padding: 13px 14px 5px; }
+.tuxt .brand { font-size: 1.52em; font-weight: 700; }
+.tuxt .heading { font-weight: 600; }
+.tuxt .sidebar entry.search { margin: 0 12px; border-radius: 12px; padding: 3px 10px; }
+.tuxt .thread { border-radius: 12px; padding: 10px; margin: 0 5px; border: none; }
 .tuxt .active { background-color: alpha(currentColor, .11); box-shadow: inset 3px 0 currentColor; }
-.tuxt .composer { border: 1px solid alpha(currentColor, .3); border-radius: 12px; }
-.tuxt .composer:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
-.tuxt .avatar { min-width: 36px; min-height: 36px; border-radius: 50%; background-color: alpha(currentColor, .1); font-weight: bold; }
+.tuxt .status { padding: 14px 16px; border-top: 1px solid alpha(currentColor,.15); }
+.tuxt .thread-header { padding: 13px 16px; border-bottom: 1px solid alpha(currentColor,.15); }
+.tuxt .avatar { min-width: 2.65em; min-height: 2.65em; border-radius: 50%; font-weight: bold; }
+.tuxt .tone-0 { background: #392b49; color: #d1b3eb; }
+.tuxt .tone-1 { background: #193b39; color: #8bd1c8; }
+.tuxt .tone-2 { background: #453427; color: #eec8a5; }
+.tuxt .tone-3 { background: #29324b; color: #b0c3f6; }
+.tuxt .tone-4 { background: #422835; color: #edb1ce; }
+.tuxt .tone-5 { background: #173741; color: #83cedf; }
+.tuxt .messages { padding: 12px 3em; }
+.tuxt .timestamp { margin: 8px 0 10px; }
+.tuxt .bubble { padding: 11px 16px; border-radius: 22px; }
+.tuxt .incoming { border-bottom-left-radius: 5px; }
+.tuxt .outgoing { border-bottom-right-radius: 5px; background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+.tuxt .footer { padding: 10px 2.25em 16px; }
+.tuxt .composer { padding: 5px 8px; border: 1px solid alpha(currentColor,.3); border-radius: 26px; }
+.tuxt .composer textview, .tuxt .composer textview text { background: transparent; color: inherit; }
+.tuxt .send { font-size: 1.45em; min-height: 36px; min-width: 36px; padding: 0; border: none; border-radius: 50%; background: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+.tuxt .composer:focus-within, .tuxt .send:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.tuxt .badge { border-radius: 12px; padding: 3px 6px; background-color: alpha(currentColor,.14); font-weight: bold; }
+.tuxt .muted, .tuxt .caption, .tuxt .placeholder { color: alpha(currentColor,.75); font-size: .93em; }
 .compact .tuxt .thread { padding: 5px; }
 .compact .tuxt .bubble { padding: 5px 9px; }
-.tuxt .badge { border-radius: 12px; padding: 3px 6px; background-color: alpha(currentColor,.14); font-weight: bold; }
+.compact .tuxt .messages, .compact .tuxt .footer { padding: 8px 14px; }
+
+.classic .tuxt { background: #17191f; color: #eff1fc; }
+.classic .tuxt .sidebar, .classic .tuxt .incoming { background: #20232c; }
+.classic .tuxt .thread, .classic .tuxt .sidebar-head button.image-button, .classic .tuxt .composer menubutton > button { color: #eff1fc; }
+.classic .tuxt .thread:hover { background: #292d3a; }
+.classic .tuxt .thread.active { background: #1e2239; box-shadow: inset 3px 0 #4c5bd6; }
+.classic .tuxt .send, .classic .tuxt .outgoing { background: #4c5bd6; color: white; }
+.classic .tuxt .muted, .classic .tuxt .caption, .classic .tuxt .placeholder, .classic .tuxt .status { color: #adb5ca; }
+.classic .tuxt .bubble .caption { color: inherit; }
+.classic .tuxt .connected { color: #28b47d; }
+.classic .tuxt .error { color: #ff9999; }
+.classic .tuxt entry.search { background: #17191f; color: #eff1fc; border: 1px solid #343743; box-shadow: none; }
+.classic .tuxt .status, .classic .tuxt .thread-header, .classic .tuxt .composer { border-color: #343743; }
+.classic .tuxt > separator { background: #343743; }
+.classic .tuxt .composer:focus-within, .classic .tuxt entry.search:focus-within, .classic .tuxt .thread:focus-visible { outline: 2px solid #8896ff; }
