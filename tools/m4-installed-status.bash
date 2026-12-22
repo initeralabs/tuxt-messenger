@@ -5,8 +5,10 @@ set +x
 set -euo pipefail
 ulimit -c 0
 [[ $# == 1 && -z ${CI:-} && $UID != 0 && $UID == "$EUID" ]] || exit 2
-exec /usr/bin/python3 -I -B - "$1" 2>/dev/null <<'PY'
+exec /usr/bin/python3 -I -B - "$1" "$0" 2>/dev/null <<'PY'
 import json,subprocess,sys
+from pathlib import Path
+cli = "/usr/bin/tuxt"
 def check(s, page):
     if s["locked"] is not False:
         print("history=locked")
@@ -39,7 +41,7 @@ def search(read):
     print("offline_direct_search=pass")
 
 def read(*args,payload=b""):
-    return json.loads(subprocess.run(["/usr/bin/tuxt",*args],input=payload,
+    return json.loads(subprocess.run([cli,*args],input=payload,
         capture_output=True,check=True,timeout=18).stdout)
 try:
     if sys.argv[1]=="--rehearse":
@@ -53,7 +55,9 @@ try:
         print("synthetic_status=pass")
     elif sys.argv[1]=="--offline-search":
         search(read)
-    elif sys.argv[1]=="--check":
+    elif sys.argv[1] in ("--check","--gui-test"):
+        if sys.argv[1]=="--gui-test":
+            cli=str(Path(sys.argv[2]).resolve().parents[1]/"target/gui-test/tuxt")
         sys.exit(check(read("status"),lambda rev:read("outbox","--revision",rev)))
     else:
         sys.exit(2)

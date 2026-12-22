@@ -3,6 +3,8 @@ mod desktop;
 mod live;
 mod model;
 mod session;
+#[cfg(any(test, all(tuxt_test_reload, debug_assertions)))]
+mod test_reload;
 mod theme;
 
 use gtk4::{
@@ -65,6 +67,10 @@ fn styles(window: &gtk::Window) {
         &css,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    #[cfg(all(tuxt_test_reload, debug_assertions))]
+    if std::env::var("TUXT_TEST_RELOAD").as_deref() == Ok("1") {
+        test_reload::install(window, css);
+    }
     theme::install(window);
 }
 fn panes(sidebar: &Box, detail: &Box) -> gtk::Paned {
@@ -586,6 +592,7 @@ mod interaction_tests {
             _ => {}
         }
         theme::check_reload();
+        test_reload::check_reload();
         let window = gtk::Window::builder()
             .title("Interaction")
             .default_width(960)
