@@ -53,18 +53,26 @@ history explicitly. If a draft shows a save conflict, copy your edits
 before reloading it.
 
 Ctrl+F searches, Ctrl+N opens a direct conversation and F8 focuses a draft.
-Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY` or `TUXT_COMPOSE_KEY` to a GTK
+Ctrl+Shift+T toggles individual message times and statuses. You can also use
+**Phone and settings → Show message times and statuses**. Messages up to
+15 minutes apart on the same day share a time separator. Pending, queued,
+failed and uncertain outcomes stay visible in either view.
+Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY`, `TUXT_COMPOSE_KEY` or `TUXT_DETAILS_KEY` to a GTK
 accelerator such as `<Control>g` or `F9`. With `TUXT_VIM=1`, j and k move
 between focused conversation buttons and / focuses search. Enter in the
 editor never sends. Confirm the destination before authorizing one submission.
-Queue can dispatch immediately. Review an uncertain outcome on the phone
-and through the receipt control. Never retry it automatically.
+Click the ↑ button to review a send. The adjacent options menu contains
+draft reload, Queue and receipt checks. Queue can dispatch immediately.
+Review an uncertain outcome on the phone and through the receipt control.
+Never retry it automatically.
 
 ## Classic appearance
 
 Open Tuxt Messenger from the desktop launcher. The optional `TUXT_THEME`
 environment variable accepts `auto` (default), `omarchy`, `system`, `light`,
-`dark` or an absolute path to a custom palette. Auto and Omarchy read
+`dark`, `classic` or an absolute path to a custom palette. Classic selects
+the charcoal and indigo [reference palette](../product/design.md#classic-dark-reference).
+Auto and Omarchy read
 `~/.local/state/omarchy/current/theme/colors.toml` and use native GTK
 appearance when no valid palette is available at startup. A valid file
 uses quoted six-digit hex colors beginning with `#` for `background`,

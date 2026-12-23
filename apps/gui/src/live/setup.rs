@@ -113,7 +113,20 @@ impl Live {
             self,
             move |_| ui.new_message()
         ));
+        new.add_css_class("flat");
+        new.set_valign(gtk::Align::Center);
         self.top.append(&new);
+        let outbox = Button::from_icon_name("mail-send-symbolic");
+        name(&outbox, "Outbox");
+        outbox.set_tooltip_text(Some("Outbox"));
+        outbox.add_css_class("flat");
+        outbox.set_valign(gtk::Align::Center);
+        outbox.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            move |_| ui.outbox()
+        ));
+        self.top.append(&outbox);
         let settings = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .tooltip_text("Phone and settings")
@@ -123,6 +136,8 @@ impl Live {
         let popup = gtk::Popover::new();
         popup.set_child(Some(&panel));
         settings.set_popover(Some(&popup));
+        settings.add_css_class("flat");
+        settings.set_valign(gtk::Align::Center);
         self.top.append(&settings);
         for (title, action) in [
             ("Phones", Self::phones as fn(&Rc<Self>)),
@@ -143,6 +158,9 @@ impl Live {
                 ),
             ));
         }
+        self.details
+            .set_tooltip_text(Some("Toggle individual message times and statuses"));
+        panel.append(&self.details);
         panel.append(&label("Notification previews", "heading"));
         let menu = crate::desktop::start(
             self.desktop_wake.clone(),
@@ -231,7 +249,7 @@ impl Live {
 
     pub(super) fn unavailable(self: &Rc<Self>, error: Error) {
         let locked = error == Error::Locked;
-        self.status.remove_css_class("connected");
+        self.dot.remove_css_class("connected");
         self.status.set_text(if locked {
             "History locked"
         } else if error == Error::Unavailable {
@@ -374,6 +392,8 @@ impl Live {
                     .announce(&guidance, gtk::AccessibleAnnouncementPriority::High);
             }
         }
+        self.dot.remove_css_class("connected");
+        self.status.remove_css_class("error");
         let Some(id) = view.selected() else {
             self.status.set_text("No phone selected");
             self.list.append(&button(
@@ -386,9 +406,6 @@ impl Live {
             ));
             return;
         };
-        for class in ["error", "connected"] {
-            self.status.remove_css_class(class);
-        }
         let state = if s["permission_required"] == true {
             self.status.add_css_class("error");
             if s["paused"] == true {
@@ -399,7 +416,7 @@ impl Live {
         } else if s["paused"] == true {
             "Paused"
         } else if s["map"] == true {
-            self.status.add_css_class("connected");
+            self.dot.add_css_class("connected");
             "Connected"
         } else {
             "Offline"

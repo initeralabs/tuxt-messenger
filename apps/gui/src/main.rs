@@ -117,7 +117,84 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> ScrolledWindow {
         .build()
 }
 
-fn message(outgoing: bool, body: &str, caption: &str) -> Box {
+fn brand() -> Box {
+    let row = Box::new(gtk::Orientation::Horizontal, 10);
+    row.set_hexpand(true);
+    let svg = glib::Bytes::from_static(include_bytes!(
+        "../../../packaging/desktop/org.tuxt.Messenger.svg"
+    ));
+    if let Ok(texture) = gdk::Texture::from_bytes(&svg) {
+        let icon = gtk::Image::from_paintable(Some(&texture));
+        icon.set_pixel_size(36);
+        row.append(&icon);
+    }
+    row.append(&label("Tuxt", "brand"));
+    row
+}
+
+fn avatar(title: &str) -> Label {
+    let initials: String = title
+        .split_whitespace()
+        .filter_map(|s| s.chars().next())
+        .take(2)
+        .collect();
+    let avatar = label(&initials, "avatar");
+    avatar.set_xalign(0.5);
+    avatar.set_valign(gtk::Align::Center);
+    let index = title.bytes().fold(0usize, |sum, b| sum + b as usize) % 6;
+    avatar.add_css_class(&format!("tone-{index}"));
+    avatar
+}
+
+fn summary_info(title: &str, time: &str, preview: &str) -> (Box, Label) {
+    let info = column(0, 4);
+    info.set_hexpand(true);
+    let line = Box::new(gtk::Orientation::Horizontal, 6);
+    let title = label(title, "heading");
+    title.set_hexpand(true);
+    line.append(&title);
+    line.append(&label(time, "caption"));
+    info.append(&line);
+    let preview = label(preview, "muted");
+    for text in [&title, &preview] {
+        text.set_single_line_mode(true);
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    }
+    info.append(&preview);
+    (info, preview)
+}
+
+fn thread_header(title: &str, destination: Option<&str>) -> Box {
+    let header = Box::new(gtk::Orientation::Horizontal, 10);
+    header.add_css_class("thread-header");
+    header.append(&avatar(title));
+    let info = column(0, 3);
+    for (value, class) in [(Some(title), "heading"), (destination, "muted")] {
+        if let Some(value) = value {
+            let line = label(value, class);
+            line.set_wrap(true);
+            line.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            info.append(&line);
+        }
+    }
+    header.append(&info);
+    header
+}
+
+fn time_separator(text: &str) -> Label {
+    let time = label(text, "muted");
+    time.set_xalign(0.5);
+    time.add_css_class("timestamp");
+    time
+}
+
+fn message(
+    outgoing: bool,
+    body: &str,
+    caption: &str,
+    show_caption: bool,
+    details: &gtk::CheckButton,
+) -> Box {
     let bubble = column(0, 4);
     bubble.add_css_class("bubble");
     bubble.add_css_class(if outgoing { "outgoing" } else { "incoming" });
@@ -135,7 +212,15 @@ fn message(outgoing: bool, body: &str, caption: &str) -> Box {
         .selectable(true)
         .build();
     bubble.append(&text);
+    text.update_property(&[gtk::accessible::Property::Description(caption)]);
     let meta = label(caption, "caption");
+    if !show_caption {
+        bubble.set_tooltip_text(Some(caption));
+        details
+            .bind_property("active", &meta, "visible")
+            .sync_create()
+            .build();
+    }
     meta.set_wrap(true);
     meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     bubble.append(&meta);
@@ -150,59 +235,40 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(item: &Conversation) -> Self {
+    fn new(item: &Conversation, details: &gtk::CheckButton) -> Self {
         let row = Button::new();
         name(&row, item.name);
         row.add_css_class("flat");
         row.add_css_class("thread");
-        let info = column(0, 4);
-        let line = Box::new(gtk::Orientation::Horizontal, 6);
-        let title = label(item.name, "heading");
-        title.set_hexpand(true);
-        line.append(&title);
         let (_, time, body) = item.events.last().unwrap();
-        line.append(&label(time, "caption"));
-        info.append(&line);
-        let preview = label(
+        let (info, preview) = summary_info(
+            item.name,
+            time,
             match item.route {
                 Route::Direct(_) => body,
                 Route::ReadOnly(reason) => reason,
             },
-            "body",
         );
-        preview.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        preview.set_width_chars(12);
-        info.append(&preview);
         let summary = Box::new(gtk::Orientation::Horizontal, 10);
-        let initials: String = item
-            .name
-            .split_whitespace()
-            .filter_map(|word| word.chars().next())
-            .collect();
-        let avatar = label(&initials, "avatar");
-        avatar.set_halign(gtk::Align::Center);
-        avatar.set_valign(gtk::Align::Center);
-        avatar.set_xalign(0.5);
-        summary.append(&avatar);
+        summary.append(&avatar(item.name));
         summary.append(&info);
         row.set_child(Some(&summary));
 
         let page = column(0, 0);
-        let header = column(16, 4);
-        header.append(&label(item.name, "title-2"));
         let destination = match item.route {
             Route::Direct(line) | Route::ReadOnly(line) => line,
         };
-        header.append(&label(destination, "body"));
-        page.append(&header);
-        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let messages = column(18, 14);
-        messages.append(&Label::new(Some("Today")));
+        page.append(&thread_header(item.name, Some(destination)));
+        let messages = column(0, 10);
+        messages.add_css_class("messages");
+        messages.append(&time_separator(&format!("Today · {}", item.events[0].1)));
         for &(outgoing, time, body) in item.events {
             let bubble = message(
                 outgoing,
                 body,
                 &format!("{} · {time}", if outgoing { "You" } else { item.name }),
+                false,
+                details,
             );
             messages.append(&bubble);
         }
@@ -213,14 +279,15 @@ impl Thread {
             &format!("Message history for {} · {destination}", item.name),
         );
         page.append(&history);
-        let footer = column(16, 8);
+        let footer = column(0, 5);
+        footer.add_css_class("footer");
         let editor = match item.route {
             Route::Direct(_) => {
                 let editor = TextView::builder()
                     .wrap_mode(gtk::WrapMode::WordChar)
                     .accepts_tab(false)
-                    .top_margin(10)
-                    .bottom_margin(10)
+                    .top_margin(8)
+                    .bottom_margin(8)
                     .left_margin(12)
                     .right_margin(12)
                     .build();
@@ -228,11 +295,13 @@ impl Thread {
                     &editor,
                     &format!("Message draft for {} · {destination}", item.name),
                 );
-                let frame = scroll(&editor);
-                frame.set_vexpand(false);
-                frame.set_min_content_height(72);
-                frame.add_css_class("composer");
-                footer.append(&frame);
+                let send = Button::new();
+                send.set_sensitive(false);
+                footer.append(&live::compose::composer_field(
+                    &editor,
+                    &format!("Message {}", item.name),
+                    &send,
+                ));
                 footer.append(&label("Draft only · Cleared on exit", "caption"));
                 editor.buffer().connect_changed(move |buffer| {
                     preview.set_text(if buffer.char_count() > 0 {
@@ -270,6 +339,7 @@ struct Shell {
     back: Button,
     pages: gtk::Stack,
     threads: Vec<Thread>,
+    details: gtk::CheckButton,
     nav: RefCell<Navigation>,
     narrow: Cell<bool>,
 }
@@ -277,9 +347,11 @@ struct Shell {
 impl Shell {
     fn mount(window: &gtk::Window) -> Rc<Self> {
         styles(window);
-        let sidebar = column(12, 12);
+        let sidebar = column(0, 8);
         sidebar.add_css_class("sidebar");
-        sidebar.append(&label("Tuxt", "title-1"));
+        let head = brand();
+        head.add_css_class("sidebar-head");
+        sidebar.append(&head);
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search conversations")
             .build();
@@ -287,7 +359,11 @@ impl Shell {
         sidebar.append(&search);
         let list = column(2, 4);
         let pages = gtk::Stack::new();
-        let threads: Vec<_> = SAMPLE.iter().map(Thread::new).collect();
+        let details = gtk::CheckButton::new();
+        let threads: Vec<_> = SAMPLE
+            .iter()
+            .map(|item| Thread::new(item, &details))
+            .collect();
         for thread in &threads {
             list.append(&thread.row);
             pages.add_child(&thread.page);
@@ -296,7 +372,9 @@ impl Shell {
         empty.set_visible(false);
         list.append(&empty);
         sidebar.append(&scroll(&list));
-        sidebar.append(&label("Demo phone · Offline", "heading"));
+        let status = label("●   Demo phone · Offline", "muted");
+        status.add_css_class("status");
+        sidebar.append(&status);
         let detail = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
         back.add_css_class("flat");
@@ -312,6 +390,7 @@ impl Shell {
             back,
             pages,
             threads,
+            details,
             nav: RefCell::default(),
             narrow: Cell::new(false),
         });
@@ -373,7 +452,12 @@ impl Shell {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, mods| {
-                if key == gdk::Key::F8 {
+                if key.to_lower() == gdk::Key::t
+                    && mods & gtk::accelerator_get_default_mod_mask()
+                        == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                {
+                    shell.details.set_active(!shell.details.is_active());
+                } else if key == gdk::Key::F8 {
                     let index = shell.nav.borrow().selected;
                     if let Some(editor) = &shell.threads[index].editor {
                         shell.nav.borrow_mut().thread_open = true;
@@ -511,6 +595,50 @@ mod interaction_tests {
         window.present();
         let first = &ui.threads[0];
         wait_for(|| first.page.width() > 350 && ui.search.is_mapped());
+        fn find(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+            if root.has_css_class(class) {
+                return Some(root.clone());
+            }
+            let mut child = root.first_child();
+            while let Some(widget) = child {
+                if let Some(found) = find(&widget, class) {
+                    return Some(found);
+                }
+                child = widget.next_sibling();
+            }
+            None
+        }
+        let header = first.page.first_child().unwrap();
+        let avatar = find(&header, "avatar").expect("thread header avatar");
+        assert!(avatar.is_mapped() && avatar.width() == avatar.height());
+        let composer = find(first.page.upcast_ref(), "composer").expect("draft composer");
+        let send = find(&composer, "send").expect("inset send button");
+        assert!(send.is_mapped() && !send.is_sensitive());
+        for (class, side) in [
+            ("incoming", gtk::Align::Start),
+            ("outgoing", gtk::Align::End),
+        ] {
+            let bubble = find(first.history.upcast_ref(), class).unwrap();
+            assert!(bubble.has_css_class("bubble"));
+            assert_eq!(bubble.halign(), side);
+            assert!(bubble.width() < first.history.width());
+        }
+        let warning = message(
+            true,
+            "",
+            "Unknown outcome · Do not resend",
+            true,
+            &ui.details,
+        );
+        let warning_text = find(warning.upcast_ref(), "caption").unwrap();
+        assert!(warning_text.get_visible());
+        let caption = find(first.history.upcast_ref(), "caption").unwrap();
+        assert!(!caption.is_visible());
+        ui.details.set_active(true);
+        assert!(caption.is_visible());
+        assert!(warning_text.get_visible());
+        ui.details.set_active(false);
+        assert!(!caption.is_visible());
         first.row.emit_clicked();
         let editor = first.editor.as_ref().unwrap();
         editor.grab_focus();
@@ -520,6 +648,7 @@ mod interaction_tests {
         window.set_default_size(390, 640);
         wait_for(|| ui.back.is_mapped() && !ui.search.is_mapped() && window.width() < 500);
         assert!(editor.is_focus());
+        assert!(send.is_mapped() && composer.width() <= first.page.width());
         ui.back.emit_clicked();
         assert!(ui.search.is_mapped() && !editor.is_mapped());
         ui.threads[1].row.emit_clicked();

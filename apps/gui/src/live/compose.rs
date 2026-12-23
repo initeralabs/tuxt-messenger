@@ -18,6 +18,7 @@ pub(super) struct Draft {
     pending: RefCell<Option<(String, u64)>>,
     timer: RefCell<Option<glib::SourceId>>,
     editor: glib::WeakRef<TextView>,
+    hint: glib::WeakRef<Label>,
 }
 
 impl Draft {
@@ -36,6 +37,7 @@ impl Draft {
             pending: RefCell::default(),
             timer: RefCell::default(),
             editor: glib::WeakRef::new(),
+            hint: glib::WeakRef::new(),
         });
         draft.buffer.connect_changed(glib::clone!(
             #[weak]
@@ -202,6 +204,48 @@ impl Draft {
     }
 }
 
+pub(crate) fn composer_field(editor: &TextView, placeholder: &str, send: &Button) -> Box {
+    field_with_hint(editor, label(placeholder, "placeholder"), send)
+}
+
+fn field_with_hint(editor: &TextView, hint: Label, send: &Button) -> Box {
+    let field = Box::new(gtk::Orientation::Horizontal, 4);
+    field.add_css_class("composer");
+    let frame = scroll(editor);
+    frame.set_vexpand(false);
+    frame.set_propagate_natural_height(true);
+    frame.set_max_content_height(144);
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_child(Some(&frame));
+    hint.set_margin_start(editor.left_margin());
+    hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    hint.set_single_line_mode(true);
+    hint.set_can_target(false);
+    hint.set_visible(editor.buffer().char_count() == 0);
+    overlay.add_overlay(&hint);
+    // The draft buffer survives navigation. Disconnect when its hint goes away.
+    editor.buffer().connect_closure(
+        "changed",
+        false,
+        glib::closure_local!(
+            #[watch]
+            hint,
+            move |buffer: gtk::TextBuffer| hint.set_visible(buffer.char_count() == 0)
+        ),
+    );
+    editor.connect_preedit_changed(move |editor, preedit| {
+        hint.set_visible(preedit.is_empty() && editor.buffer().char_count() == 0);
+    });
+    field.append(&overlay);
+    send.set_label("↑");
+    name(send, "Send");
+    send.add_css_class("send");
+    send.set_valign(gtk::Align::Center);
+    field.append(send);
+    field
+}
+
 impl Live {
     pub(super) fn new_message(self: &Rc<Self>) {
         let data = self.data.borrow();
@@ -258,6 +302,22 @@ impl Live {
         }
     }
 
+    pub(super) fn update_placeholder(&self, title: &str) {
+        if let Some(Target::Address(address)) = self.target.borrow().as_ref()
+            && let Some(hint) = self
+                .drafts
+                .borrow()
+                .get(address)
+                .and_then(|d| d.hint.upgrade())
+        {
+            if title == address {
+                hint.set_text("Message");
+            } else {
+                hint.set_text(&format!("Message {title}"));
+            }
+        }
+    }
+
     pub(super) fn composer(self: &Rc<Self>, revision: i64, address: String) {
         let d = self
             .drafts
@@ -271,7 +331,8 @@ impl Live {
         if !d.saving.get() && !d.dirty.get() && !d.conflict.get() && d.pending.borrow().is_none() {
             d.load();
         }
-        let footer = column(12, 8);
+        let footer = column(0, 6);
+        footer.add_css_class("footer");
         let editor = TextView::builder()
             .buffer(&d.buffer)
             .editable(d.version.get() >= 0)
@@ -297,19 +358,39 @@ impl Live {
             editor.connect_editable_notify(focused);
         }
         name(&editor, &format!("Message draft for {address}"));
-        let frame = scroll(&editor);
-        frame.set_vexpand(false);
-        frame.set_min_content_height(68);
-        frame.add_css_class("composer");
-        footer.append(&frame);
+        let hint = label("Message", "placeholder");
+        d.hint.set(Some(&hint));
+        if let Some(view) = self.data.borrow().as_ref() {
+            self.update_placeholder(&view.name(&address));
+        }
+        let send = Button::new();
+        send.set_tooltip_text(Some("Review before sending"));
+        send.connect_clicked(glib::clone!(
+            #[weak(rename_to=ui)]
+            self,
+            #[weak]
+            d,
+            move |_| ui.confirm(&d, false)
+        ));
+        let field = field_with_hint(&editor, hint, &send);
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .valign(gtk::Align::Center)
+            .build();
+        menu.add_css_class("flat");
+        name(&menu, "Draft and submission options");
+        menu.set_tooltip_text(Some("Draft and submission options"));
+        let popover = gtk::Popover::new();
+        let bar = column(0, 4);
+        popover.set_child(Some(&bar));
+        menu.set_popover(Some(&popover));
+        field.insert_child_after(&menu, field.first_child().as_ref());
+        footer.append(&field);
         if let Some(parent) = d.status.parent().and_downcast::<Box>() {
             parent.remove(&d.status);
         }
         footer.append(&d.status);
-        let bar = Box::new(gtk::Orientation::Horizontal, 6);
-        let reload = Button::from_icon_name("view-refresh-symbolic");
-        name(&reload, "Reload shared draft");
-        reload.set_tooltip_text(Some("Reload shared draft"));
+        let reload = Button::with_label("Reload shared draft");
         reload.connect_clicked(glib::clone!(
             #[weak(rename_to=ui)]
             self,
@@ -337,22 +418,17 @@ impl Live {
                 }
             }
         ));
-        bar.append(&reload);
-        for (title, queue) in [("Queue…", true), ("Send…", false)] {
-            bar.append(&button(
-                title,
-                glib::clone!(
-                    #[weak(rename_to=ui)]
-                    self,
-                    #[weak]
-                    d,
-                    move || ui.confirm(&d, queue)
-                ),
-            ));
-        }
-        let check = Button::from_icon_name("document-properties-symbolic");
-        name(&check, "Check submission receipt");
-        check.set_tooltip_text(Some("Check submission receipt"));
+        let queue = button(
+            "Queue…",
+            glib::clone!(
+                #[weak(rename_to=ui)]
+                self,
+                #[weak]
+                d,
+                move || ui.confirm(&d, true)
+            ),
+        );
+        let check = Button::with_label("Check submission receipt");
         check.connect_clicked(glib::clone!(
             #[weak(rename_to=ui)]
             self,
@@ -360,8 +436,15 @@ impl Live {
             d,
             move |_| ui.receipt(&d)
         ));
-        bar.append(&check);
-        footer.append(&bar);
+        for action in [reload, queue, check] {
+            action.add_css_class("flat");
+            action.connect_clicked(glib::clone!(
+                #[weak]
+                popover,
+                move |_| popover.popdown()
+            ));
+            bar.append(&action);
+        }
         self.detail.append(&footer);
         d.editor.set(Some(&editor));
         editor.connect_has_focus_notify(glib::clone!(
