@@ -29,6 +29,22 @@ pub async fn candidates(scan: bool) -> Result<Discovery> {
         .map_err(|_| Error)?
 }
 
+/// Read only saved bonds. Return completed reads before the daemon's 500 ms
+/// deadline even when one of the saved devices is slow to respond.
+pub async fn saved_devices(locators: &[&str]) -> Result<Discovery> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    let session = bluer::Session::new().await.map_err(|_| Error)?;
+    let adapter = session.default_adapter().await.map_err(|_| Error)?;
+    let addresses = locators
+        .iter()
+        .map(|locator| locator.parse::<Address>())
+        .collect::<Vec<_>>();
+    let reads = stream::iter(addresses)
+        .map(|address| async { read_candidate(&adapter, address.map_err(|_| Error)?, false).await })
+        .buffer_unordered(8);
+    Ok(collect_until(reads, false, deadline).await)
+}
+
 fn classic_filter() -> DiscoveryFilter {
     // MAP uses Classic. Do not require a service UUID before bonding.
     DiscoveryFilter {
@@ -165,10 +181,18 @@ async fn inspect(
 // Preserve usable results if another device disappears or stalls. Reserve
 // time inside the overall deadline to report that the snapshot is partial.
 async fn collect_candidates(
-    mut reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
-    mut incomplete: bool,
+    reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
+    incomplete: bool,
 ) -> Discovery {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    collect_until(reads, incomplete, deadline).await
+}
+
+async fn collect_until(
+    mut reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
+    mut incomplete: bool,
+    deadline: tokio::time::Instant,
+) -> Discovery {
     let mut devices = Vec::new();
     loop {
         match tokio::time::timeout_at(deadline, reads.next()).await {

@@ -5,7 +5,7 @@
 mod agent;
 pub use agent::{Confirmation, Prompt};
 mod discovery;
-pub use discovery::{Candidate, Discovery, candidates, scan_live};
+pub use discovery::{Candidate, Discovery, candidates, saved_devices, scan_live};
 mod inbox;
 #[cfg(debug_assertions)]
 mod pair_trace;

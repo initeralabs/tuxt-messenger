@@ -1,11 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use std::collections::HashMap;
+use tuxt_bluetooth::Discovery;
 use tuxt_storage::Registry;
 
 pub(super) struct Names {
     updated: Instant,
     by_device: HashMap<Uuid, Option<String>>,
+}
+
+// A missing property or an interrupted read is not evidence of a removed bond.
+fn saved_name(route: &Route, found: Option<&Discovery>, cache: Option<&Names>) -> Option<String> {
+    if let Some(snapshot) = found {
+        match snapshot
+            .devices
+            .iter()
+            .find(|device| device.locator.eq_ignore_ascii_case(&route.locator))
+        {
+            Some(device) if !device.paired => return None,
+            Some(device) if !device.name.trim().is_empty() => return Some(device.name.clone()),
+            None if !snapshot.incomplete => return None,
+            _ => {}
+        }
+    }
+    cache?.by_device.get(&route.scope.device)?.clone()
 }
 
 impl Service {
@@ -27,21 +45,16 @@ impl Service {
         }
 
         // Passive property reads never start an inquiry or change its filter.
-        let found = timeout(Duration::from_millis(500), self.phone.discover(false))
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let found = timeout(
+            Duration::from_millis(500),
+            self.phone.saved_devices(&registry.routes),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok);
         let mut by_device = HashMap::new();
         for route in &registry.routes {
-            let name = found
-                .as_ref()
-                .and_then(|snapshot| {
-                    snapshot.devices.iter().find(|device| {
-                        device.paired && device.locator.eq_ignore_ascii_case(&route.locator)
-                    })
-                })
-                .filter(|device| !device.name.is_empty())
-                .map(|device| device.name.clone());
+            let name = saved_name(route, found.as_ref(), cache.as_ref());
             by_device.insert(route.scope.device, name);
         }
         *cache = Some(Names {
@@ -253,4 +266,36 @@ pub(super) fn new_route(locator: String) -> Route {
             store: Uuid::now_v7(),
         },
     }
+}
+
+#[test]
+fn saved_name_survives_transient_reads_only_for_the_same_device() {
+    let route = new_route("fixture".into());
+    let previous = Names {
+        updated: Instant::now(),
+        by_device: HashMap::from([(route.scope.device, Some("Previous".to_owned()))]),
+    };
+    let lookup = |found: Option<&Discovery>| saved_name(&route, found, Some(&previous));
+    assert!(lookup(None).as_deref() == Some("Previous"));
+    assert!(saved_name(&new_route(route.locator.clone()), None, Some(&previous)).is_none());
+
+    let mut snapshot = Discovery {
+        devices: vec![],
+        incomplete: true,
+    };
+    assert!(lookup(Some(&snapshot)).as_deref() == Some("Previous"));
+    snapshot.incomplete = false;
+    assert!(lookup(Some(&snapshot)).is_none());
+    snapshot.devices.push(tuxt_bluetooth::Candidate {
+        locator: route.locator.clone(),
+        name: String::new(),
+        paired: true,
+        phone_class: false,
+        signal: false,
+    });
+    assert!(lookup(Some(&snapshot)).as_deref() == Some("Previous"));
+    snapshot.devices[0].name = "Renamed".into();
+    assert!(lookup(Some(&snapshot)).as_deref() == Some("Renamed"));
+    snapshot.devices[0].paired = false;
+    assert!(lookup(Some(&snapshot)).is_none());
 }
