@@ -39,8 +39,9 @@ and set up encrypted history with an unlocked Secret Service on first use.
 For an existing history, unlock the original keyring. Starting the ordinary
 service can resume previously authorized work. Click the phone status at the
 bottom of the conversation list to open **Phone and settings**. From there
-you can choose a saved phone, review the outbox before connecting or
-enable startup at login. Pairing needs a running desktop Bluetooth agent. Check the device
+you can choose a saved phone or enable startup at login. Review **Outbox**
+in the conversation list header before connecting. Pairing needs a running
+desktop Bluetooth agent. Check the device
 and matching codes privately, allow notifications on the phone and enable
 optional contact sharing separately. Do not reuse a lost bond for another
 phone. Closing the window leaves the daemon running.
@@ -62,9 +63,10 @@ Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY`, `TUXT_COMPOSE_KEY` or `TUXT_DETAILS_KEY` 
 accelerator such as `<Control>g` or `F9`. With `TUXT_VIM=1`, j and k move
 between focused conversation buttons and / focuses search. Enter in the
 editor never sends. Confirm the destination before authorizing one submission.
-The up arrow opens send confirmation. The adjacent options menu contains
-draft reload, Queue and receipt checks. Queue can dispatch immediately. Review an uncertain outcome on the phone
-and through the receipt control. Never retry it automatically.
+Click the ↑ button to review a send. The adjacent options menu contains
+draft reload, Queue and receipt checks. Queue can dispatch immediately.
+Review an uncertain outcome on the phone and through the receipt control.
+Never retry it automatically.
 
 ## Classic appearance
 

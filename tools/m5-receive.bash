@@ -9,10 +9,15 @@ ulimit -c 0
 umask 077
 export PATH=/usr/bin:/bin LC_ALL=C.UTF-8
 case "$1" in
-    --rehearse) families=AF_UNIX ;;
-    --verified-live) families="AF_UNIX AF_BLUETOOTH" ;;
+    --rehearse|--rehearse-browse) families=AF_UNIX ;;
+    --verified-live|--verified-live-browse) families="AF_UNIX AF_BLUETOOTH" ;;
     *) exit 2 ;;
 esac
+terminal_args=(--pipe)
+if [[ $1 == *-browse ]]; then
+    [[ -t 0 && -t 1 && -n ${TERM:-} && $TERM != dumb ]] || exit 2
+    terminal_args=(--pty --setenv="TERM=$TERM")
+fi
 cd "$(dirname "$0")/.."
 for binary in target/debug/tuxt{,d,-tui}; do
     [[ -f $binary && -x $binary && -O $binary && ! -L $binary ]] || exit 2
@@ -20,10 +25,10 @@ for binary in target/debug/tuxt{,d,-tui}; do
     (( (8#$flags & 06022) == 0 )) || exit 2
 done
 [[ $(stat -f -c %T /dev/shm) == tmpfs ]] || exit 2
-exec systemd-run --user --quiet --wait --collect --pipe --working-directory="$PWD" \
+exec systemd-run --user --quiet --wait --collect "${terminal_args[@]}" --working-directory="$PWD" \
     -p "RestrictAddressFamilies=$families" -p LimitCORE=0 -p MemorySwapMax=0 \
     -p NoNewPrivileges=yes -p UMask=0077 -p RuntimeMaxSec=480 \
-    /usr/bin/python3 -I -B - "$1" <<'PY'
+    /usr/bin/python3 -I -B -c "$(cat <<'PY'
 import json
 import os
 from pathlib import Path
@@ -39,7 +44,8 @@ from m5_clients import terminal
 from m3_private import (cached_locator, cached_objects, check_scope, disposable_bus,
                         environment, require, restricted, swap_disabled, wait_scan)
 
-live = sys.argv[1] == "--verified-live"
+live = sys.argv[1].startswith("--verified-live")
+browse = sys.argv[1].endswith("-browse")
 binaries = Path("target/debug").resolve()
 
 
@@ -138,9 +144,14 @@ def check(root, locator):
         with running(env, binaries / "tuxtd") as offline:
             wait_for(offline, path.is_socket)
             require(check_scope(cli, device, rev)["sequence"] == final["sequence"])
-            with terminal(dict(env, TERM="xterm-256color"), binaries / "tuxt-tui") as expect:
-                expect(b"Paused")
-                expect(b"No cached messages" if empty else b"> ")
+            if browse:
+                require(os.isatty(0) and os.isatty(1))
+                subprocess.run([binaries / "tuxt-tui"], env=dict(env, TERM=os.environ["TERM"]),
+                               stderr=subprocess.DEVNULL, check=True)
+            else:
+                with terminal(dict(env, TERM="xterm-256color"), binaries / "tuxt-tui") as expect:
+                    expect(b"Paused")
+                    expect(b"No cached messages" if empty else b"> ")
             require(check_scope(cli, device, rev)["sequence"] == final["sequence"])
         require(offline.returncode == 0 and not path.exists())
         print("offline_tui=empty" if empty else "offline_tui=populated", flush=True)
@@ -173,3 +184,4 @@ except Exception:
     sys.exit(1)
 print("m5_receive=pass" if live else "m5_rehearsal=pass")
 PY
+)" "$1"

@@ -1231,10 +1231,20 @@ pub(super) fn exercise() {
             .expect("missing action")
             .emit_clicked();
     };
+    let queue = find(ui.detail.upcast_ref(), "Queue…").unwrap();
+    let options = queue
+        .ancestor(gtk::MenuButton::static_type())
+        .and_downcast::<gtk::MenuButton>()
+        .expect("draft options menu");
+    options.popup();
+    wait_for(|| queue.is_mapped());
     click("Queue…");
+    wait_for(|| !queue.is_mapped());
     assert_eq!(SUBMISSIONS.load(SeqCst), 0);
     click("Cancel");
     assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    options.popup();
+    wait_for(|| queue.is_mapped());
     click("Queue…");
     click("Authorize send on reconnect");
     wait_for(|| buffer.char_count() == 0);
