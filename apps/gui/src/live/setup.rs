@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use std::process::Command;
 
 pub(super) const IPHONE_ACCESS: &str = "On iPhone, open Settings → Bluetooth. Tap the information button beside this computer and turn on Show Notifications. Contact sharing is optional and separate. If the switch is missing, wait for discovery and reopen Bluetooth settings.";
 
@@ -39,6 +40,50 @@ fn access_guidance(status: &Value) -> String {
     format!(
         "{bond}{stage} {IPHONE_ACCESS} Return to Tuxt and review the outbox before resuming. Do not pair again."
     )
+}
+
+fn service_command(verb: &str) -> std::io::Result<Command> {
+    // The testing unit is transient. Recreate it beside this GUI on each start.
+    #[cfg(all(tuxt_test_reload, debug_assertions))]
+    if verb == "start" {
+        let daemon = std::env::current_exe()?.with_file_name("tuxtd");
+        let mut command = Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--collect",
+                "--unit=tuxtd-gui-test",
+                "--property=Type=exec",
+                "--property=UMask=0077",
+                "--property=NoNewPrivileges=yes",
+                "--property=RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK",
+                "--property=LimitCORE=0",
+                "--property=TimeoutStopSec=200s",
+            ])
+            .arg(daemon);
+        return Ok(command);
+    }
+    let mut command = Command::new("systemctl");
+    command.args(["--user", verb, "tuxtd.service"]);
+    Ok(command)
+}
+
+#[test]
+fn user_service_commands_target_the_expected_build() {
+    for verb in ["start", "enable", "disable"] {
+        let command = service_command(verb).unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        #[cfg(all(tuxt_test_reload, debug_assertions))]
+        if verb == "start" {
+            assert_eq!(command.get_program(), "systemd-run");
+            assert!(args.iter().any(|arg| *arg == "--unit=tuxtd-gui-test"));
+            let daemon = std::env::current_exe().unwrap().with_file_name("tuxtd");
+            assert_eq!(args.last().copied(), Some(daemon.as_os_str()));
+            continue;
+        }
+        assert_eq!(command.get_program(), "systemctl");
+        assert_eq!(args, ["--user", verb, "tuxtd.service"]);
+    }
 }
 
 impl Live {
@@ -312,16 +357,12 @@ impl Live {
         self.tell("Updating user service…");
         session::run(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    std::process::Command::new("systemctl")
-                        .args(["--user", verb, "tuxtd.service"])
-                        .output()
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .filter(|r| r.status.success())
-                .ok_or(Error::Unavailable)?;
+                tokio::task::spawn_blocking(move || service_command(verb)?.output())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .filter(|r| r.status.success())
+                    .ok_or(Error::Unavailable)?;
                 if verb == "start" {
                     for _ in 0..30 {
                         if session::call(None, Method::Status).await.is_ok() {

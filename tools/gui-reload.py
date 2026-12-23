@@ -27,7 +27,14 @@ def sources(root):
     return snapshot
 
 
-def build():
+def build(live=False):
+    if live:
+        daemon = subprocess.run([
+            "cargo", "build", "--locked", "-p", "tuxtd",
+            "--target-dir", "target", "--profile", "gui-test",
+        ], cwd=ROOT)
+        if daemon.returncode:
+            return daemon.returncode
     return subprocess.run([
         "cargo", "rustc", "--locked", "-p", "tuxt-gui", "--bin", "tuxt-gui",
         "--target-dir", "target", "--profile", "gui-test", "--", "--cfg", "tuxt_test_reload",
@@ -47,7 +54,7 @@ def stop(gui):
 
 def run(live):
     previous = sources(ROOT)
-    result = build()
+    result = build(live)
     if result:
         return result
     gui = launch(live)
@@ -72,7 +79,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--demo", action="store_true", help="synthetic demo (default)")
-    modes.add_argument("--live", action="store_true", help="use existing daemon, CSS reload only")
+    modes.add_argument("--live", action="store_true", help="build the matching testing daemon and launch the live GUI")
     try:
         raise SystemExit(run(parser.parse_args().live))
     except KeyboardInterrupt:
