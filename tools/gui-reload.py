@@ -29,12 +29,12 @@ def sources(root):
 
 def build(live=False):
     if live:
-        daemon = subprocess.run([
-            "cargo", "build", "--locked", "-p", "tuxtd",
+        live_build = subprocess.run([
+            "cargo", "build", "--locked", "-p", "tuxtd", "-p", "tuxt-cli",
             "--target-dir", "target", "--profile", "gui-test",
         ], cwd=ROOT)
-        if daemon.returncode:
-            return daemon.returncode
+        if live_build.returncode:
+            return live_build.returncode
     return subprocess.run([
         "cargo", "rustc", "--locked", "-p", "tuxt-gui", "--bin", "tuxt-gui",
         "--target-dir", "target", "--profile", "gui-test", "--", "--cfg", "tuxt_test_reload",

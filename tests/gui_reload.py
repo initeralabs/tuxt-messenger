@@ -46,9 +46,11 @@ class Reload(unittest.TestCase):
         with patch("subprocess.run", return_value=Mock(returncode=0)) as build, \
                 patch("subprocess.Popen", return_value=gui) as launch:
             self.assertEqual(launcher["run"](True), 0)
-        daemon, gui_build = build.call_args_list
-        self.assertIn("tuxtd", daemon.args[0])
-        self.assertIn("gui-test", daemon.args[0])
+        live_build, gui_build = build.call_args_list
+        self.assertEqual(live_build.args[0], [
+            "cargo", "build", "--locked", "-p", "tuxtd", "-p", "tuxt-cli",
+            "--target-dir", "target", "--profile", "gui-test",
+        ])
         self.assertIn("gui-test", gui_build.args[0])
         self.assertEqual(gui_build.args[0][-3:], ["--", "--cfg", "tuxt_test_reload"])
         launch.assert_called_once()
