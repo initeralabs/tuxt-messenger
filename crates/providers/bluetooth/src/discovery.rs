@@ -40,9 +40,25 @@ pub async fn saved_devices(locators: &[&str]) -> Result<Discovery> {
         .map(|locator| locator.parse::<Address>())
         .collect::<Vec<_>>();
     let reads = stream::iter(addresses)
-        .map(|address| async { read_candidate(&adapter, address.map_err(|_| Error)?, false).await })
+        .map(|address| async {
+            let address = address.map_err(|_| Error)?;
+            saved_result(address, read_candidate(&adapter, address, false).await)
+        })
         .buffer_unordered(8);
     Ok(collect_until(reads, false, deadline).await)
+}
+
+// A successful passive read with no candidate confirms an unpaired or
+// blocked device. Keep that negative result even if another read stalls.
+// Only saved-device lookups use these nameless entries to clear stale hints.
+fn saved_result(address: Address, read: Result<Option<Candidate>>) -> Result<Option<Candidate>> {
+    Ok(Some(read?.unwrap_or_else(|| Candidate {
+        locator: address.to_string(),
+        name: String::new(),
+        paired: false,
+        signal: false,
+        phone_class: false,
+    })))
 }
 
 fn classic_filter() -> DiscoveryFilter {
@@ -343,6 +359,28 @@ mod tests {
         assert_eq!(start.elapsed(), INQUIRY);
         let (ordered, partial) = prioritize(after, Some(&cached.into_iter().collect()));
         assert!(partial && ordered.len() == MAX_DEVICES && ordered[0] == late);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saved_unpairing_survives_another_stalled_read() {
+        let unpaired = Address([1; 6]);
+        let stalled = Address([2; 6]);
+        let reads = stream::iter([stalled, unpaired])
+            .map(|address| async move {
+                let read = if address == stalled {
+                    std::future::pending().await
+                } else {
+                    Ok(None)
+                };
+                saved_result(address, read)
+            })
+            .buffer_unordered(8);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+        let found = collect_until(reads, false, deadline).await;
+        assert!(found.incomplete && found.devices.len() == 1);
+        let device = &found.devices[0];
+        assert!(device.locator == unpaired.to_string() && !device.paired && device.name.is_empty());
+        assert!(saved_result(stalled, Err(Error)).is_err());
     }
 
     #[tokio::test(start_paused = true)]
