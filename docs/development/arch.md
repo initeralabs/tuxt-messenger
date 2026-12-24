@@ -1,15 +1,36 @@
-# Arch CLI and Classic desktop previews
+# Arch packages for Tuxt Messenger
 
 For local testing from an authenticated checkout only. Run `cargo fetch --locked`
 in the repository before an offline build. With base-devel, Python 3.11+, Rust and Cargo,
 OpenSSL, D-Bus, BlueZ, GTK 4.14 or newer and systemd available, run `makepkg` as a normal user
-from `packaging/arch`. Install `tuxt-daemon` and either or both of
-`tuxt-cli` and `tuxt-gui` together with `pacman -U` as administrator. Both clients
-require the matching daemon build. Only the GUI package requires GTK at runtime.
+from `packaging/arch`. This builds four binary packages and a dependency-only
+`tuxt-messenger` metapackage. For local candidate testing, inspect the archives
+with `pacman -Qip` and `pacman -Qlp` before installation. Use one `pacman -U`
+transaction as administrator with the trusted `tuxt-daemon` archive and any
+subset of `tuxt-cli`, `tuxt-gui` and `tuxt-tui`. Include all five local archives
+for the metapackage. Each client requires the exact daemon version and release.
+The metapackage pins all four packages and must be removed before removing an
+individual client. Only the GUI package requires GTK at runtime.
 The GUI installs a Tuxt Messenger launcher, an original MPL-2.0 penguin icon
 and a D-Bus activation service under the ID `org.tuxt.Messenger`.
 The recipe uses the working tree, including local changes. Do not publish
 these artifacts as a release.
+
+## Terminal client
+
+Run `tuxt-tui --demo` for synthetic history on a private terminal. Plain
+`tuxt-tui` uses the matching running daemon and a previously configured
+phone. First-time setup and phone selection require the CLI or Classic.
+The reader does not start the service. Terminal recording can capture
+private content, even on the alternate screen.
+
+Use arrows and Enter to open a thread, Page Down to load more, Esc to go
+back and q to quit the reader. F8 opens a direct draft. Ctrl+S saves edits.
+F5 requests immediate submission and F6 requests delayed submission.
+Review the full destination and text before F10 confirmation. Queueing may
+dispatch immediately. Use F4 to inspect an unresolved receipt and F7 to
+request cancellation of a queued item before dispatch. Receipt tracking is
+local to this process. Never retry an uncertain submission.
 
 ## Classic desktop setup
 
@@ -32,18 +53,26 @@ history explicitly. If a draft shows a save conflict, copy your edits
 before reloading it.
 
 Ctrl+F searches, Ctrl+N opens a direct conversation and F8 focuses a draft.
-Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY` or `TUXT_COMPOSE_KEY` to a GTK
+Ctrl+Shift+T toggles individual message times and statuses. You can also use
+**Phone and settings → Show message times and statuses**. Messages up to
+15 minutes apart on the same day share a time separator. Pending, queued,
+failed and uncertain outcomes stay visible in either view.
+Set `TUXT_SEARCH_KEY`, `TUXT_NEW_KEY`, `TUXT_COMPOSE_KEY` or `TUXT_DETAILS_KEY` to a GTK
 accelerator such as `<Control>g` or `F9`. With `TUXT_VIM=1`, j and k move
 between focused conversation buttons and / focuses search. Enter in the
 editor never sends. Confirm the destination before authorizing one submission.
-Queue can dispatch immediately. Review an uncertain outcome on the phone
-and through the receipt control. Never retry it automatically.
+Click the ↑ button to review a send. The adjacent options menu contains
+draft reload, Queue and receipt checks. Queue can dispatch immediately.
+Review an uncertain outcome on the phone and through the receipt control.
+Never retry it automatically.
 
 ## Classic appearance
 
 Open Tuxt Messenger from the desktop launcher. The optional `TUXT_THEME`
 environment variable accepts `auto` (default), `omarchy`, `system`, `light`,
-`dark` or an absolute path to a custom palette. Auto and Omarchy read
+`dark`, `classic` or an absolute path to a custom palette. Classic selects
+the charcoal and indigo [reference palette](../product/design.md#classic-dark-reference).
+Auto and Omarchy read
 `~/.local/state/omarchy/current/theme/colors.toml` and use native GTK
 appearance when no valid palette is available at startup. A valid file
 uses quoted six-digit hex colors beginning with `#` for `background`,
@@ -87,7 +116,10 @@ unlocked desktop remain trusted. Keep diagnostic output private.
 ## Distribution review
 
 MPL-2.0 source is maintained at https://github.com/initeralabs/tuxt-messenger.
-Provide the matching source including any patches with redistributed builds.
+Distribute a matching source archive alongside every set of binaries, including
+the exact Cargo.lock, package recipe and local patches used. Record the source
+revision and checksums for both source and binary archives. A branch tip cannot
+reproduce a changed working tree. The local build does not publish sources.
 The daemon includes SQLCipher Community 4.6.1, SQLite 3.46.1 (public domain)
 and the accompanying Zetetic BSD-3-Clause license in
 `/usr/share/licenses/tuxt-daemon/SQLCipher.LICENSE` from
@@ -96,7 +128,7 @@ System OpenSSL supplies libcrypto. Retain Apache-2.0 license and notices from
 the installed OpenSSL package when redistributing it. Review Cargo licenses
 and assemble the complete third-party attribution bundle before publication.
 
-Each package installs its own `THIRD-PARTY.txt` under
+Each binary package installs its own `THIRD-PARTY.txt` under
 `/usr/share/licenses/<package>/`. Reproduce the notice files and inspect
 the per-binary inventory from the checkout after fetching locked sources.
 
@@ -105,7 +137,7 @@ python3 -I -B tests/attribution.py --test
 python3 -I -B tests/attribution.py --output target/notices --strict
 ```
 
-The second command writes `tuxt.txt`, `tuxtd.txt`, `tuxt-gui.txt` and `inventory.json`
+The second command writes `tuxt.txt`, `tuxtd.txt`, `tuxt-gui.txt`, `tuxt-tui.txt` and `inventory.json`
 before exiting with status 1 for outstanding review items. The preview
 build also enforces `--strict`. The inventory records declared licenses, versions,
 source identifiers, file hashes and review items. The generator uses
@@ -134,10 +166,10 @@ Changes to those inputs require fresh review.
 
 The production provider uses [Tuxt SDP](bluetooth.md#service-discovery).
 The M0 and M1 research tools still use `bluesdp` and are excluded from
-all three packages. Neither the workspace lockfile nor the research tools
+all five packages. Neither the workspace lockfile nor the research tools
 should be used to infer the production attribution graph. The upstream
 copyright notice for that research dependency remains unresolved.
-CI checks the daemon dependency tree and tests all three inventories.
+CI checks the daemon dependency tree and tests all four inventories.
 
 The packaging test also checks the installed SQLCipher notice byte for
 byte against the locked native source.
@@ -145,10 +177,19 @@ byte against the locked native source.
 ## Local verification
 
 Run the isolated debug staging test with `python3 -I -B tests/packaging.py`
-after building all three debug binaries. Install `desktop-file-utils` for launcher validation. The readiness check times out before setup
-when the daemon stalls. Setup itself runs once.
+after building all four debug binaries. Install `desktop-file-utils` for launcher validation. The readiness check times out before setup
+when the daemon stalls. Setup itself runs once. Staging checks every client
+subset and the metapackage with debug stand-ins. It does not exercise pacman.
 
-On Arch, build the three archives with makepkg. The recipe disables GCC
+For the offline Arch installation matrix, run
+`python3 -I -B tests/m5_arch.py "$daemon" "$cli" "$gui" "$tui" "$meta"`
+with five trusted matching archive paths as an ordinary user. The harness
+requires an Arch host, repo-add, user namespaces and the headless desktop
+test dependencies. It exercises all seven client combinations and the
+metapackage separately. The namespace inherits host libraries, so also
+inspect the package metadata and linked dependencies for isolation.
+
+On Arch, build the five archives with makepkg. The recipe disables GCC
 link-time optimization to keep the bundled SQLCipher objects linkable by
 rust-lld. Supply trusted local archive paths in place of the variables
 below. Run the first command for a clean install or the second to exercise

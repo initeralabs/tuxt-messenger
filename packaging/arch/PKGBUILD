@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Local preview, run makepkg from packaging/arch in the reviewed checkout.
 pkgbase=tuxt-messenger
-pkgname=(tuxt-daemon tuxt-cli tuxt-gui)
+pkgname=(tuxt-daemon tuxt-cli tuxt-gui tuxt-tui tuxt-messenger)
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 arch=(x86_64)
 # GCC LTO objects in bundled SQLCipher cannot be linked by rust-lld.
 # Release binaries have no DWARF. The preview ships no manual pages.
@@ -18,6 +18,7 @@ build() {
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxtd
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-cli
     cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-gui
+    cargo build --release --locked --offline --target-dir "$srcdir/target" -p tuxt-tui
     CARGO_TARGET_DIR="$srcdir/target" python3 -I -B tests/attribution.py --strict --output "$srcdir/notices"
 }
 
@@ -53,4 +54,18 @@ package_tuxt-gui() {
     install -Dm644 "$desktop.svg" -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
     install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-gui/LICENSE"
     install -Dm644 "$srcdir/notices/tuxt-gui.txt" "$pkgdir/usr/share/licenses/tuxt-gui/THIRD-PARTY.txt"
+}
+
+package_tuxt-tui() {
+    pkgdesc='Tuxt Messenger terminal client'
+    depends=(glibc gcc-libs "tuxt-daemon=$pkgver-$pkgrel")
+    install -Dm755 "$srcdir/target/release/tuxt-tui" "$pkgdir/usr/bin/tuxt-tui"
+    install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/tuxt-tui/LICENSE"
+    install -Dm644 "$srcdir/notices/tuxt-tui.txt" "$pkgdir/usr/share/licenses/tuxt-tui/THIRD-PARTY.txt"
+}
+
+package_tuxt-messenger() {
+    pkgdesc='Tuxt Messenger daemon and all three clients'
+    depends=("tuxt-daemon=$pkgver-$pkgrel" "tuxt-cli=$pkgver-$pkgrel"
+             "tuxt-gui=$pkgver-$pkgrel" "tuxt-tui=$pkgver-$pkgrel")
 }

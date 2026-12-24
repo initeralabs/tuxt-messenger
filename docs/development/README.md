@@ -1,6 +1,6 @@
 # Development guide
 
-[Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [M3 preview](m3-preview.md) · [M4 checkpoints](m4.md) · [M4 acceptance handoff](m4-handoff.md) · [M4 toolkit](../decisions/toolkit-preview.md) · [Original M3 handoff](m3.md) · [M2 handoff](m2.md) · [M1 handoff](m1.md) · [Hardware tests](../research/hardware.md)
+[M5 checkpoints](m5.md) · [Roadmap](../roadmap.md) · [Decisions](../decisions/README.md) · [M3 preview](m3-preview.md) · [M4 checkpoints](m4.md) · [M4 acceptance handoff](m4-handoff.md) · [M4 toolkit](../decisions/toolkit-preview.md) · [Original M3 handoff](m3.md) · [M2 handoff](m2.md) · [M1 handoff](m1.md) · [Hardware tests](../research/hardware.md)
 
 The workspace includes the [daemon](daemon.md), [CLI and SDK](cli.md), [Bluetooth provider](bluetooth.md) and [encrypted storage](storage.md). Building storage requires a C compiler and OpenSSL development headers. The workspace also contains the [M1 validation runner](../../tools/m1-check/README.md), the [M0 probe](../../tools/probe/README.md), the [OBEX codec and session](../../protocols/obex/src/lib.rs), [MAP client](../../protocols/map/src/lib.rs), [MNS receiver](../../protocols/map/src/mns.rs), optional [PBAP](../../protocols/pbap/src/lib.rs) and [ANCS](../../protocols/ancs/src/lib.rs) crates and [synthetic phone tests](../../tests/simulator/tests/phone.rs). Build with `cargo build --locked` and run `cargo test --locked`. The following layout is a target for subsequent milestones.
 

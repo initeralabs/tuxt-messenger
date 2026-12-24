@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::time::Duration;
 use tuxt_client::{Cursor, Error, Method};
 
-mod compose;
+pub(crate) mod compose;
 mod keys;
 mod pairing;
 mod setup;
@@ -29,13 +29,38 @@ fn button(text: &str, action: impl Fn() + 'static) -> Button {
     b
 }
 
-fn stamp(row: &Value) -> String {
-    row["observed_ms"]
-        .as_i64()
-        .and_then(|ms| glib::DateTime::from_unix_local(ms / 1000).ok())
-        .and_then(|date| date.format("%b %e · %H:%M").ok())
+fn observed(row: &Value) -> Option<glib::DateTime> {
+    glib::DateTime::from_unix_local(row["observed_ms"].as_i64()?.div_euclid(1000)).ok()
+}
+
+fn stamp(date: &glib::DateTime, today: Option<&glib::DateTime>, compact: bool) -> String {
+    let (short, full) = match today {
+        Some(now) if now.ymd() == date.ymd() => ("%H:%M", "Today · %H:%M"),
+        Some(now) if (0..6 * 86400).contains(&(now.to_unix() - date.to_unix())) => {
+            ("%a", "%b %e · %H:%M")
+        }
+        Some(now) if now.year() == date.year() => ("%b %e", "%b %e · %H:%M"),
+        _ => ("%x", "%x · %H:%M"),
+    };
+    let pattern = if compact { short } else { full };
+    date.format(pattern)
         .map(|s| s.to_string())
         .unwrap_or_default()
+}
+
+fn starts_group(previous: Option<&glib::DateTime>, date: &glib::DateTime) -> bool {
+    previous.is_none_or(|prev| {
+        prev.ymd() != date.ymd() || !(0..=900).contains(&(date.to_unix() - prev.to_unix()))
+    })
+}
+
+#[test]
+fn group_boundaries() {
+    let start = glib::DateTime::from_unix_utc(0).unwrap();
+    assert!(starts_group(None, &start));
+    assert!(!starts_group(Some(&start), &start.add_minutes(15).unwrap()));
+    assert!(starts_group(Some(&start), &start.add_minutes(16).unwrap()));
+    assert!(starts_group(Some(&start.add_minutes(-1).unwrap()), &start));
 }
 
 fn state(row: &Value) -> &'static str {
@@ -68,7 +93,10 @@ pub struct Live {
     list: Box,
     top: Box,
     detail: Box,
+    details: gtk::CheckButton,
     status: Label,
+    dot: Label,
+    footer: Box,
     notice: Label,
     access: Label,
     review_access: Button,
@@ -102,18 +130,20 @@ impl Live {
     pub fn mount(window: &gtk::Window) -> Rc<Self> {
         styles(window);
         let root = column(0, 0);
-        let sidebar = column(10, 10);
+        let sidebar = column(0, 8);
         sidebar.add_css_class("sidebar");
         let rail = Button::from_icon_name("sidebar-show-symbolic");
         rail.set_tooltip_text(Some("Toggle conversation rail"));
         name(&rail, "Toggle conversation rail");
         let top = Box::new(gtk::Orientation::Horizontal, 6);
-        let title = label("Tuxt", "title-1");
-        title.set_hexpand(true);
-        top.append(&title);
+        top.set_hexpand(true);
+        top.append(&brand());
         let head = Box::new(gtk::Orientation::Horizontal, 6);
-        head.append(&rail);
+        head.add_css_class("sidebar-head");
+        rail.add_css_class("flat");
+        rail.set_valign(gtk::Align::Center);
         head.append(&top);
+        head.append(&rail);
         sidebar.append(&head);
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search conversations")
@@ -123,7 +153,12 @@ impl Live {
         let list = column(2, 4);
         sidebar.append(&scroll(&list));
         let status = wrapped("Opening local history…", "body");
-        sidebar.append(&status);
+        let footer = Box::new(gtk::Orientation::Horizontal, 10);
+        footer.add_css_class("status");
+        let dot = label("●", "dot");
+        footer.append(&dot);
+        footer.append(&status);
+        sidebar.append(&footer);
         let pane = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
         back.add_css_class("flat");
@@ -157,7 +192,10 @@ impl Live {
             list,
             top,
             detail,
+            details: gtk::CheckButton::with_label("Show message times and statuses"),
             status,
+            dot,
+            footer,
             notice,
             access,
             review_access,
@@ -310,7 +348,7 @@ impl Live {
         self.rail.set_visible(!narrow);
         self.top.set_visible(!rail);
         self.search.set_visible(!rail);
-        self.status.set_visible(!rail);
+        self.footer.set_visible(!rail);
     }
     fn open_search_result(&self) {
         // Enter can precede both GTK's search debounce and the SDK reply.
@@ -372,6 +410,8 @@ impl Live {
         self.access.set_text("");
         self.open_result.set(false);
         self.selection.set(self.selection.get() + 1);
+        self.dot.remove_css_class("connected");
+        self.status.remove_css_class("error");
         self.data.take();
         self.target.take();
         self.rows.take();
@@ -593,6 +633,7 @@ impl Live {
             return;
         }
         let rail = self.collapsed.get() && !self.narrow.get();
+        let today = glib::DateTime::now_local().ok();
         let mut seen = std::collections::HashSet::new();
         for (target, row) in view
             .rows
@@ -624,15 +665,7 @@ impl Live {
                 item.update_state(&[gtk::accessible::State::Selected(Some(true))]);
             }
             let summary = Box::new(gtk::Orientation::Horizontal, 8);
-            let initials = title
-                .split_whitespace()
-                .filter_map(|s| s.chars().next())
-                .take(2)
-                .collect::<String>();
-            let avatar = label(&initials, "avatar");
-            avatar.set_xalign(0.5);
-            avatar.set_valign(gtk::Align::Center);
-            summary.append(&avatar);
+            summary.append(&avatar(&title));
             let preview = if row.is_some_and(|r| r["read_only"] != false) {
                 "Read only"
             } else if draft {
@@ -642,18 +675,11 @@ impl Live {
                     .unwrap_or("Content omitted")
             };
             if !rail {
-                let info = column(0, 3);
-                info.set_hexpand(true);
-                for (value, class) in [(&*title, "heading"), (preview, "body")] {
-                    let l = label(value, class);
-                    l.set_single_line_mode(true);
-                    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    l.set_width_chars(10);
-                    info.append(&l);
-                }
-                if let Some(row) = row {
-                    info.append(&label(&stamp(row), "caption"));
-                }
+                let time = row
+                    .and_then(observed)
+                    .map(|date| stamp(&date, today.as_ref(), true))
+                    .unwrap_or_default();
+                let (info, _) = summary_info(&title, &time, preview);
                 summary.append(&info);
             }
             let count = self.unread.borrow().get(&target).copied().unwrap_or(0);
@@ -796,7 +822,6 @@ impl Live {
             return;
         }
         let recipient = target.recipient(&rows).filter(|_| !receive_only());
-        let header = column(12, 4);
         let title = match &target {
             Target::Address(a) => view.name(a),
             _ if rows.iter().any(|r| r["suspected_group"] == true) => "Group".into(),
@@ -808,19 +833,19 @@ impl Live {
             && self
                 .detail
                 .first_child()
-                .and_then(|h| h.first_child())
+                .and_then(|h| h.last_child()?.first_child())
                 .and_downcast::<Label>()
                 .is_some_and(|l| l.text() == title)
         {
             return;
         }
-        header.append(&wrapped(&title, "title-2"));
-        if let Target::Address(a) = &target
-            && title != *a
-        {
-            header.append(&wrapped(a, "body"));
-        }
-        let messages = column(16, 12);
+        let destination = match &target {
+            Target::Address(a) if title != *a => Some(a.as_str()),
+            _ => None,
+        };
+        let header = thread_header(&title, destination);
+        let messages = column(0, 10);
+        messages.add_css_class("messages");
         if more {
             messages.append(&button(
                 "Older messages",
@@ -834,12 +859,27 @@ impl Live {
                 ),
             ));
         }
+        let today = glib::DateTime::now_local().ok();
+        let mut previous = None;
         for row in rows.iter().rev() {
+            let date = observed(row);
+            let mut caption = state(row).to_owned();
+            if let Some(date) = date.as_ref() {
+                let time = stamp(date, today.as_ref(), false);
+                if starts_group(previous.as_ref(), date) {
+                    messages.append(&time_separator(&time));
+                }
+                caption.push_str(" · ");
+                caption.push_str(&time);
+            }
+            previous = date;
             let outgoing = !matches!(row["status"].as_str(), Some("received" | "ambiguous"));
             messages.append(&message(
                 outgoing,
                 row["text"].as_str().unwrap_or("Content omitted"),
-                &format!("{} · {}", state(row), stamp(row)),
+                &caption,
+                !matches!(row["status"].as_str(), Some("received" | "accepted")),
+                &self.details,
             ));
         }
         let history = scroll(&messages);
@@ -865,6 +905,7 @@ impl Live {
             && self.rows.borrow().iter().all(|r| r["read_only"] == false)
             && self.detail.last_child().is_some();
         if keep_editor {
+            self.update_placeholder(&title);
             self.detail.remove(&self.detail.first_child().unwrap());
             self.detail.remove(&self.detail.first_child().unwrap());
             self.detail.prepend(&history);
@@ -988,7 +1029,8 @@ pub(super) fn exercise() {
     use std::sync::atomic::Ordering::SeqCst;
     fn find(widget: &gtk::Widget, title: &str) -> Option<Button> {
         if let Some(button) = widget.downcast_ref::<Button>()
-            && button.label().as_deref() == Some(title)
+            && (button.label().as_deref() == Some(title)
+                || (title == "Send…" && button.has_css_class("send")))
         {
             return Some(button.clone());
         }
@@ -1109,7 +1151,7 @@ pub(super) fn exercise() {
     wait_for(|| {
         ui.detail
             .first_child()
-            .and_then(|h| h.first_child())
+            .and_then(|h| h.last_child()?.first_child())
             .and_downcast::<Label>()
             .is_some_and(|l| l.text() == "Fixture")
     });
@@ -1141,10 +1183,20 @@ pub(super) fn exercise() {
             .expect("missing action")
             .emit_clicked();
     };
+    let queue = find(ui.detail.upcast_ref(), "Queue…").unwrap();
+    let options = queue
+        .ancestor(gtk::MenuButton::static_type())
+        .and_downcast::<gtk::MenuButton>()
+        .expect("draft options menu");
+    options.popup();
+    wait_for(|| queue.is_mapped());
     click("Queue…");
+    wait_for(|| !queue.is_mapped());
     assert_eq!(SUBMISSIONS.load(SeqCst), 0);
     click("Cancel");
     assert_eq!(SUBMISSIONS.load(SeqCst), 0);
+    options.popup();
+    wait_for(|| queue.is_mapped());
     click("Queue…");
     click("Authorize send on reconnect");
     wait_for(|| buffer.char_count() == 0);

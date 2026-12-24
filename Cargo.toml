@@ -3,6 +3,7 @@ members = [
     "apps/cli",
     "apps/daemon",
     "apps/gui",
+    "apps/tui",
     "crates/client",
     "crates/core",
     "crates/providers/bluetooth",

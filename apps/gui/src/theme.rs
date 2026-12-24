@@ -44,14 +44,16 @@ impl Live {
             .tuxt, .tuxt textview, .tuxt textview text, .tuxt entry {{
                 color: #{foreground:06x}; background-color: #{background:06x};
             }}
+            .tuxt entry.search {{ background: #{background:06x}; color: #{foreground:06x}; }}
+            .tuxt .active {{ box-shadow: inset 3px 0 #{outgoing:06x}; }}
             .tuxt .sidebar {{ background-color: #{sidebar:06x}; }}
-            .tuxt .thread {{ color: #{foreground:06x}; }}
+            .tuxt .sidebar-head button.image-button, .tuxt .composer menubutton > button, .tuxt .thread {{ color: #{foreground:06x}; }}
             .tuxt .thread.active, .tuxt .thread:hover {{
                 background-color: #{selection:06x}; color: #{foreground:06x};
             }}
             .tuxt .incoming {{background-color: #{incoming:06x}; color: #{foreground:06x};}}
-            .tuxt .outgoing {{background-color: #{outgoing:06x}; color: #{outgoing_text:06x};}}
-            .tuxt .thread .caption, .tuxt .incoming .caption {{color: #{muted:06x};}}
+            .tuxt .send, .tuxt .outgoing {{background-color: #{outgoing:06x}; color: #{outgoing_text:06x};}}
+            .tuxt .muted, .tuxt .placeholder, .tuxt .thread .caption, .tuxt .incoming .caption {{color: #{muted:06x};}}
             .tuxt label.connected {{color: #{connected:06x};}}
             .tuxt label.error {{color: #{error:06x};}}
             .tuxt .composer:focus-within, .tuxt .thread:focus-visible {{outline: 2px solid #{focus:06x};}}
@@ -118,6 +120,9 @@ pub fn install(window: &gtk::Window) {
         window.add_css_class("compact");
     }
     let mode = std::env::var("TUXT_THEME").unwrap_or_else(|_| "auto".into());
+    if mode == "classic" {
+        window.add_css_class("classic");
+    }
     let live = Live::new(Theme::resolve(&mode, &glib::home_dir()));
     let display = WidgetExt::display(window);
     gtk::style_context_add_provider_for_display(

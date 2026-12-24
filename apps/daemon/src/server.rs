@@ -229,10 +229,10 @@ impl Policy {
     }
 
     pub(crate) fn pairing_allowed(&self, stream: &UnixStream) -> bool {
-        self.permits(stream, ADMIN, true) && self.validation_connect_used.is_none()
+        self.permits(stream, ADMIN, true, false) && self.validation_connect_used.is_none()
     }
 
-    fn permits(&self, stream: &UnixStream, right: u8, scoped: bool) -> bool {
+    fn permits(&self, stream: &UnixStream, right: u8, scoped: bool, terminal: bool) -> bool {
         if self.grants.load(Ordering::Acquire) & right != right {
             return false;
         }
@@ -253,10 +253,22 @@ impl Policy {
         {
             return true;
         }
-        self.sibling(&peer, cred.uid(), right, scoped)
+        self.authorized_sibling(&peer, cred.uid(), right, scoped, terminal)
     }
 
+    #[cfg(test)]
     fn sibling(&self, peer: &fs::Metadata, uid: u32, right: u8, scoped: bool) -> bool {
+        self.authorized_sibling(peer, uid, right, scoped, false)
+    }
+
+    fn authorized_sibling(
+        &self,
+        peer: &fs::Metadata,
+        uid: u32,
+        right: u8,
+        scoped: bool,
+        terminal: bool,
+    ) -> bool {
         let matches = |path: &std::path::Path| {
             path.symlink_metadata().is_ok_and(|file| {
                 file.is_file()
@@ -267,6 +279,10 @@ impl Policy {
             })
         };
         (matches(&self.cli) && !(self.operator.is_some() && right == SEND))
+            || (self.validation_connect_used.is_none()
+                && scoped
+                && terminal
+                && matches(&self.cli.with_file_name("tuxt-tui")))
             || ((self.validation_connect_used.is_none() || self.gui_check)
                 && scoped
                 && right & !(STATUS | READ | WATCH | ADMIN | SEND) == 0
@@ -283,6 +299,25 @@ fn gui_method(method: &Method) -> bool {
             | Method::Send { .. }
             | Method::Watch { .. }
             | Method::Hello { version: 1 }
+    )
+}
+
+// The shared ADMIN | READ mask also covers device management and desktop
+// activation. Only grant the terminal the named RPCs it uses.
+fn terminal_method(method: &Method) -> bool {
+    matches!(
+        method,
+        Method::Hello { version: VERSION }
+            | Method::Status
+            | Method::History { .. }
+            | Method::Search { .. }
+            | Method::WatchScoped { .. }
+            | Method::Draft { .. }
+            | Method::UpdateDraft { .. }
+            | Method::SendScoped { .. }
+            | Method::Queue { .. }
+            | Method::Receipt { .. }
+            | Method::Cancel { .. }
     )
 }
 
@@ -347,9 +382,10 @@ async fn connection(
         // Only the private runner's sibling CLI can release a delayed check.
         // The GUI may review/cancel the entry but cannot bring the route online.
         let release = policy.releases_queue(&request.method);
+        let terminal = terminal_method(&request.method);
         let scoped = !release && gui_method(&request.method);
-        let admitted =
-            policy.permits(&stream, right, scoped) && policy.admit_method(&request.method);
+        let admitted = policy.permits(&stream, right, scoped, terminal)
+            && policy.admit_method(&request.method);
         let submission = matches!(
             request.method,
             Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
@@ -358,7 +394,7 @@ async fn connection(
         // may learn which operation (including submission) was refused.
         let diagnostics = matches!(request.method, Method::Status)
             && admitted
-            && policy.permits(&stream, ADMIN, scoped);
+            && policy.permits(&stream, ADMIN, scoped, false);
         let mut reply_id = Some(request.id);
         let mut result = if !admitted {
             Err(Error::Forbidden)
@@ -371,8 +407,10 @@ async fn connection(
                 }
                 Method::Hello { .. } => Err(Error::Version),
                 _ if session.version == 0 => Err(Error::Version),
-                method @ (Method::ScanNext { .. } | Method::ResumePermissionSetup { .. }) => {
-                    // Dropping the SDK socket cancels a scan or setup handshake.
+                method @ (Method::ScanNext { .. }
+                | Method::ResumePermissionSetup { .. }
+                | Method::WatchScoped { .. }) => {
+                    // Dropping the SDK socket cancels a scan, setup handshake or scoped long poll.
                     let mut byte = [0];
                     tokio::select! {
                         biased;
@@ -394,11 +432,11 @@ async fn connection(
             }
         };
         let Some(reply_id) = reply_id else { break };
-        if release && result.is_ok() && policy.permits(&stream, right, scoped) {
+        if release && result.is_ok() && policy.permits(&stream, right, scoped, terminal) {
             service.dispatch_queued(policy.clone()).await;
         }
         // A watch can block between admission and reply.
-        if !policy.permits(&stream, right, scoped) {
+        if !policy.permits(&stream, right, scoped, terminal) {
             // An admitted submission may already be durable or written to the
             // phone. Withhold the receipt and let the SDK report uncertainty.
             if admitted && submission {
@@ -409,7 +447,7 @@ async fn connection(
         if right == STATUS
             && let Ok(value) = &mut result
             && value.get("denial_stage").is_some()
-            && !(diagnostics && policy.permits(&stream, ADMIN, scoped))
+            && !(diagnostics && policy.permits(&stream, ADMIN, scoped, false))
             && let Some(fields) = value.as_object_mut()
         {
             fields.remove("denial_stage");
@@ -444,7 +482,7 @@ pub async fn serve(
             Some(_) = handlers.join_next(), if !handlers.is_empty()=>(),
             incoming=listener.accept(), if handlers.len()<32 => {
                 match incoming {
-                    Ok((stream,_)) if policy.permits(&stream,STATUS,true) => {
+                    Ok((stream,_)) if policy.permits(&stream,STATUS,true,true) => {
                         handlers.spawn(connection(stream,service.clone(),policy.clone(),signal.clone()));
                     }
                     Ok(_)=>(),
@@ -650,4 +688,75 @@ fn gui_requires_current_trusted_sibling_and_scoped_requests() {
     fs::rename(&gui, &other).unwrap();
     fs::write(&gui, []).unwrap();
     assert!(!policy.sibling(&gui_peer, uid, READ, true));
+}
+
+#[test]
+fn terminal_sibling_grants_named_methods_only_outside_validation() {
+    let dir = crate::tests::dir();
+    let cli = dir.path().join("tuxt");
+    let tui = dir.path().join("tuxt-tui");
+    fs::write(&tui, []).unwrap();
+    let peer = fs::metadata(&tui).unwrap();
+    let policy = Policy::local(cli.clone());
+    for (method, allowed) in [
+        (Method::Status, true),
+        (
+            Method::WatchScoped {
+                revision: 1,
+                after: 0,
+            },
+            true,
+        ),
+        (
+            Method::Draft {
+                revision: 1,
+                recipient: String::new(),
+            },
+            true,
+        ),
+        (
+            Method::SendScoped {
+                revision: 1,
+                request_id: String::new(),
+                recipient: String::new(),
+                text: String::new(),
+            },
+            true,
+        ),
+        (Method::Watch { after: 0 }, false),
+        (Method::Devices, false),
+        (Method::Contacts { refresh: true }, false),
+        (
+            Method::Desktop {
+                revision: 1,
+                focus: None,
+                mode: None,
+            },
+            false,
+        ),
+        (
+            Method::Send {
+                request_id: String::new(),
+                recipient: String::new(),
+                text: String::new(),
+            },
+            false,
+        ),
+        (Method::Connect, false),
+    ] {
+        let check = |p: &Policy| {
+            p.authorized_sibling(
+                &peer,
+                peer.uid(),
+                required(&method),
+                gui_method(&method),
+                terminal_method(&method),
+            )
+        };
+        assert_eq!(check(&policy), allowed);
+        assert!(!check(&Policy::gui_validation(cli.clone())));
+    }
+    fs::rename(&tui, dir.path().join("old")).unwrap();
+    fs::write(&tui, []).unwrap();
+    assert!(!policy.authorized_sibling(&peer, peer.uid(), READ, true, true));
 }

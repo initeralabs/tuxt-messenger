@@ -8,7 +8,7 @@
 
 **[M1 validation](docs/research/hardware.md#m1-validation--2026-12-18) passed on one iMessage setup.** The [M1 hardware runner](tools/m1-check/README.md) exercises the new protocol crates. The [M0 probe](tools/probe/README.md) remains available for comparison. In M0, individual SMS and email-addressed iMessage worked before and after reconnect. RCS delivery and a delayed reply were verified separately. See the [M0 evidence summary](docs/research/m0.md) for limits.
 
-The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-in on Linux, relay or Linux internet connection. The phone still needs its usual carrier or internet service. A per-user Rust daemon serves both the CLI and GTK4 desktop client. A terminal interface is planned.
+The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-in on Linux, relay or Linux internet connection. The phone still needs its usual carrier or internet service. The CLI, GTK4 desktop client and [Ratatui terminal client](docs/development/m5.md) share a per-user Rust daemon. Try the terminal with invented data using `cargo run --locked -p tuxt-tui -- --demo`.
 
 ## Planned product experience
 
@@ -24,6 +24,7 @@ The default path uses Bluetooth, with no companion app, Mac, Apple Account sign-
 | [Product specification](docs/product/specification.md) | Installation, pairing, daily use and limitations |
 | [Visual design](docs/product/design.md) | Classic layout, [app icon (SVG)](packaging/desktop/org.tuxt.Messenger.svg), keyboard access, Omarchy themes and toolkit evaluation |
 | [Roadmap](docs/roadmap.md) | Implementation order, dependencies and release criteria |
+| [M5 terminal and Arch checkpoints](docs/development/m5.md) | Terminal controls, synthetic validation, package and release gates |
 | [Classic desktop preview](docs/development/m4.md) | GUI setup, safety, checkpoint evidence and limitations |
 | [M3 preview](docs/development/m3-preview.md) | CLI setup, compatibility evidence and remaining validation |
 | [M2 handoff](docs/development/m2.md) | Review the single-phone daemon and CLI milestone |

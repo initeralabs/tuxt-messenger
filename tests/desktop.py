@@ -45,7 +45,7 @@ def wait_for(child, ready):
     raise RuntimeError("Private test process did not become ready")
 
 
-def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None, from_m2=False):
+def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None, from_m2=False, rollback=None):
     # No inherited D-Bus, keyring, display, home or Bluetooth configuration.
     bus = root / "session"
     socket = root / "tuxt/tuxt.sock"
@@ -204,23 +204,52 @@ def test_desktop(root, binaries=Path("target/debug"), *, upgrade=None, from_m2=F
         encrypted = db.read_bytes()
         assert encrypted and not encrypted.startswith(b"SQLite format 3")
         assert draft.encode() not in encrypted and body.encode() not in encrypted
+
+        def check_saved(mutate=False):
+            with running(env, binaries / "tuxtd") as service:
+                wait_for(service, socket.exists)
+                status = cli("status")
+                assert not status["locked"] and status["paused"] and not status["map"]
+                assert cli("devices") == dict(revision=revision, devices=[dict(device_id=device, selected=True)])
+                loaded = cli("draft", "--revision", str(revision), payload=address.encode())
+                assert loaded["draft_revision"] == 1 and loaded["text"] == draft
+                receipt = cli("receipt", "--revision", str(revision), payload=intent["client_request_id"].encode())
+                assert receipt == dict(saved, held=False, revision=revision)
+                page = cli("messages")
+                assert page["sequence"] == snapshot["sequence"] and len(page["rows"]) == 1
+                row = page["rows"][0]
+                assert row["message_id"] == saved["message_id"] and row["status"] == "queued"
+                assert row["text"] == body and row["address"] == address
+                if mutate:
+                    changed = dict(edit, text=secrets.token_hex(24), draft_revision=1)
+                    assert cli("update-draft", "--stdin", payload=json.dumps(changed).encode())["draft_revision"] == 2
+            assert service.returncode == 0 and not socket.exists()
+
+        def closed_copy(destination):
+            assert not socket.exists() and set(db.parent.glob("history.db*")) == {db}
+            assert db.stat().st_mode & 0o777 == 0o600 and not destination.exists()
+            shutil.copy2(db, destination)
+            assert destination.read_bytes() == db.read_bytes()
+            assert destination.stat().st_mode & 0o777 == 0o600
+
+        backup = root / "before-upgrade.db"
+        if rollback:
+            closed_copy(backup)
         upgrade()
         assert db.read_bytes() == encrypted
-        with running(env, binaries / "tuxtd") as service:
-            wait_for(service, socket.exists)
-            status = cli("status")
-            assert not status["locked"] and status["paused"] and not status["map"]
-            assert cli("devices") == dict(revision=revision, devices=[dict(device_id=device, selected=True)])
-            loaded = cli("draft", "--revision", str(revision), payload=address.encode())
-            assert loaded["draft_revision"] == 1 and loaded["text"] == draft
-            receipt = cli("receipt", "--revision", str(revision), payload=intent["client_request_id"].encode())
-            assert receipt == dict(saved, held=False, revision=revision)
-            page = cli("messages")
-            assert page["sequence"] == snapshot["sequence"] and len(page["rows"]) == 1
-            row = page["rows"][0]
-            assert row["message_id"] == saved["message_id"] and row["status"] == "queued"
-            assert row["text"] == body and row["address"] == address
-        assert service.returncode == 0
+        check_saved(mutate=bool(rollback))
+        if rollback:
+            # Retain both versions. Never open the new DB with an old binary.
+            closed_copy(root / "after-upgrade.db")
+            assert db.read_bytes() != encrypted
+            rollback()
+            restored = db.with_suffix(".restored")
+            shutil.copy2(backup, restored)
+            assert restored.read_bytes() == encrypted
+            restored.replace(db)
+            check_saved()
+            upgrade()
+            check_saved()
 
     def check_switch():
         # No system bus. Both routes remain paused throughout this check.

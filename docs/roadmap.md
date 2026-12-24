@@ -2,7 +2,7 @@
 
 [Project guide](../README.md) · [Hardware test plan](research/hardware.md) · [Decision log](decisions/README.md)
 
-**M3 is complete as a [limited-compatibility CLI preview](development/m3-preview.md).** The [M4 Classic desktop client](development/m4.md) is in preview validation. The [hardware matrix](research/hardware.md) tracks validation beyond the single pairing tested so far.
+**[M5 has a locally verified terminal and Arch candidate](development/m5.md#local-candidate-evidence).** M3 is complete as a [limited-compatibility CLI preview](development/m3-preview.md). The [M4 Classic desktop client](development/m4.md) is in preview validation. The [hardware matrix](research/hardware.md) tracks validation beyond the single pairing tested so far.
 
 | Milestone | Deliverable | Depends on |
 | --- | --- | --- |
@@ -71,7 +71,12 @@ First-time onboarding remains an open M4 acceptance check. The other four items 
 
 ## M5 · Complete the Arch release
 
-Build the Ratatui client on the same SDK. Package `tuxt-tui` and the `tuxt-messenger` metapackage. Test each frontend installation independently and together on a clean Arch user account. Document build, installation, rollback, recovery and known device limitations against the actual release.
+The [Ratatui client](development/m5.md) uses the shared SDK. The
+[0.1.0-5 local candidate](development/m5.md#local-candidate-evidence) passed
+the eight-case Arch installation matrix and a separate [rollback and recovery
+rehearsal](development/m5-recovery.md). See [build and installation](development/arch.md)
+and [compatibility limits](development/m5.md#compatibility-review).
+M4 hardware validation and any public release decision remain separate.
 
 **Exit when** the CLI, GUI and TUI agree after concurrent actions and reconnects, CLI-only installs avoid GUI dependencies, the compatibility report distinguishes observed and unknown services, and privacy and upgrade tests pass. Verify release artifacts before publishing package instructions.
 

@@ -643,13 +643,31 @@ async fn gui_history_pages_and_drafts_respect_scope_and_sequence() {
         b.call(page(None, 1, None)).await,
         Err(Error::Invalid)
     ));
-    a.call(send(&token(), &token())).await.unwrap();
+    // A separate reader watches the same selection while another client
+    // changes the snapshot between pages. Reconnect before rebuilding it.
+    let mut reader = another(base.path()).await;
+    let cursor = tuxt_client::Cursor::try_from(&snapshot).unwrap();
+    let (event, change) = tokio::join!(
+        reader.call(cursor.watch()),
+        a.call(send(&token(), &token()))
+    );
+    change.unwrap();
+    assert!(event.unwrap()["sequence"] == cursor.sequence + 1);
+    drop(reader);
+    let mut reader = another(base.path()).await;
+    let fresh = reader.call(page(None, 0, None)).await.unwrap();
+    assert!(fresh["rows"].as_array().unwrap().len() == 2);
+    let latest = tuxt_client::Cursor::try_from(&fresh).unwrap();
     assert!(matches!(
         b.call(page(None, 1, seq)).await,
         Err(Error::Expired)
     ));
     let saved = save(&mut a).await;
     a.call(choose(&saved, 1)).await.unwrap();
+    assert!(matches!(
+        reader.call(latest.watch()).await,
+        Err(Error::Expired)
+    ));
     assert!(matches!(
         b.call(page(None, 0, None)).await,
         Err(Error::Expired)
