@@ -47,7 +47,7 @@ impl Live {
             .tuxt entry.search {{ background: #{background:06x}; color: #{foreground:06x}; }}
             .tuxt .active {{ box-shadow: inset 3px 0 #{outgoing:06x}; }}
             .tuxt .sidebar {{ background-color: #{sidebar:06x}; }}
-            .tuxt .sidebar-head button.image-button, .tuxt .composer menubutton > button, .tuxt .thread {{ color: #{foreground:06x}; }}
+            .tuxt .sidebar-head button.image-button, .tuxt .phone-menu > button, .tuxt .composer menubutton > button, .tuxt .thread {{ color: #{foreground:06x}; }}
             .tuxt .thread.active, .tuxt .thread:hover {{
                 background-color: #{selection:06x}; color: #{foreground:06x};
             }}

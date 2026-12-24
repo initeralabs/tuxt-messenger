@@ -325,7 +325,21 @@ async fn run(sending: &mut bool) -> Result<(), Error> {
         request,
         Method::Send { .. } | Method::SendScoped { .. } | Method::Queue { .. }
     );
-    output(client.call(request).await?)
+    let listing = matches!(request, Method::Devices);
+    let mut response = client.call(request).await?;
+    if listing {
+        omit_device_names(&mut response);
+    }
+    output(response)
+}
+
+// Keep Bluetooth aliases out of the CLI's machine-readable device inventory.
+fn omit_device_names(registry: &mut Value) {
+    if let Some(devices) = registry["devices"].as_array_mut() {
+        for device in devices.iter_mut().filter_map(Value::as_object_mut) {
+            device.remove("name");
+        }
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -355,6 +369,22 @@ async fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_inventory_omits_bluetooth_names() {
+        let mut registry = json!({"revision":7,"devices":[
+            {"device_id":"one","selected":true,"name":"Test phone"},
+            {"device_id":"two","selected":false}
+        ]});
+        omit_device_names(&mut registry);
+        assert!(
+            registry
+                == json!({"revision":7,"devices":[
+                    {"device_id":"one","selected":true},
+                    {"device_id":"two","selected":false}
+                ]})
+        );
+    }
 
     #[test]
     fn scoped_connection_commands_require_the_expected_selection() {

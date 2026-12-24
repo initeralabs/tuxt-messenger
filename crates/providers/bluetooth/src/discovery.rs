@@ -29,6 +29,38 @@ pub async fn candidates(scan: bool) -> Result<Discovery> {
         .map_err(|_| Error)?
 }
 
+/// Read only saved bonds. Return completed reads before the daemon's 500 ms
+/// deadline even when one of the saved devices is slow to respond.
+pub async fn saved_devices(locators: &[&str]) -> Result<Discovery> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    let session = bluer::Session::new().await.map_err(|_| Error)?;
+    let adapter = session.default_adapter().await.map_err(|_| Error)?;
+    let addresses = locators
+        .iter()
+        .map(|locator| locator.parse::<Address>())
+        .collect::<Vec<_>>();
+    let reads = stream::iter(addresses)
+        .map(|address| async {
+            let address = address.map_err(|_| Error)?;
+            saved_result(address, read_candidate(&adapter, address, false).await)
+        })
+        .buffer_unordered(8);
+    Ok(collect_until(reads, false, deadline).await)
+}
+
+// A successful passive read with no candidate confirms an unpaired or
+// blocked device. Keep that negative result even if another read stalls.
+// Only saved-device lookups use these nameless entries to clear stale hints.
+fn saved_result(address: Address, read: Result<Option<Candidate>>) -> Result<Option<Candidate>> {
+    Ok(Some(read?.unwrap_or_else(|| Candidate {
+        locator: address.to_string(),
+        name: String::new(),
+        paired: false,
+        signal: false,
+        phone_class: false,
+    })))
+}
+
 fn classic_filter() -> DiscoveryFilter {
     // MAP uses Classic. Do not require a service UUID before bonding.
     DiscoveryFilter {
@@ -165,10 +197,18 @@ async fn inspect(
 // Preserve usable results if another device disappears or stalls. Reserve
 // time inside the overall deadline to report that the snapshot is partial.
 async fn collect_candidates(
-    mut reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
-    mut incomplete: bool,
+    reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
+    incomplete: bool,
 ) -> Discovery {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    collect_until(reads, incomplete, deadline).await
+}
+
+async fn collect_until(
+    mut reads: impl Stream<Item = Result<Option<Candidate>>> + Unpin,
+    mut incomplete: bool,
+    deadline: tokio::time::Instant,
+) -> Discovery {
     let mut devices = Vec::new();
     loop {
         match tokio::time::timeout_at(deadline, reads.next()).await {
@@ -319,6 +359,28 @@ mod tests {
         assert_eq!(start.elapsed(), INQUIRY);
         let (ordered, partial) = prioritize(after, Some(&cached.into_iter().collect()));
         assert!(partial && ordered.len() == MAX_DEVICES && ordered[0] == late);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saved_unpairing_survives_another_stalled_read() {
+        let unpaired = Address([1; 6]);
+        let stalled = Address([2; 6]);
+        let reads = stream::iter([stalled, unpaired])
+            .map(|address| async move {
+                let read = if address == stalled {
+                    std::future::pending().await
+                } else {
+                    Ok(None)
+                };
+                saved_result(address, read)
+            })
+            .buffer_unordered(8);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+        let found = collect_until(reads, false, deadline).await;
+        assert!(found.incomplete && found.devices.len() == 1);
+        let device = &found.devices[0];
+        assert!(device.locator == unpaired.to_string() && !device.paired && device.name.is_empty());
+        assert!(saved_result(stalled, Err(Error)).is_err());
     }
 
     #[tokio::test(start_paused = true)]

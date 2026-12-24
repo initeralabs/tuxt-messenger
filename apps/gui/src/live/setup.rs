@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use std::process::Command;
 
 pub(super) const IPHONE_ACCESS: &str = "On iPhone, open Settings → Bluetooth. Tap the information button beside this computer and turn on Show Notifications. Contact sharing is optional and separate. If the switch is missing, wait for discovery and reopen Bluetooth settings.";
 
@@ -41,9 +42,56 @@ fn access_guidance(status: &Value) -> String {
     )
 }
 
+fn service_command(verb: &str) -> std::io::Result<Command> {
+    // The testing unit is transient. Recreate it beside this GUI on each start.
+    #[cfg(all(tuxt_test_reload, debug_assertions))]
+    if verb == "start" {
+        let daemon = std::env::current_exe()?.with_file_name("tuxtd");
+        let mut command = Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--collect",
+                "--unit=tuxtd-gui-test",
+                "--property=Type=exec",
+                "--property=UMask=0077",
+                "--property=NoNewPrivileges=yes",
+                "--property=RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_NETLINK",
+                "--property=LimitCORE=0",
+                "--property=TimeoutStopSec=200s",
+            ])
+            .arg(daemon);
+        return Ok(command);
+    }
+    let mut command = Command::new("systemctl");
+    command.args(["--user", verb, "tuxtd.service"]);
+    Ok(command)
+}
+
+#[test]
+fn user_service_commands_target_the_expected_build() {
+    for verb in ["start", "enable", "disable"] {
+        let command = service_command(verb).unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        #[cfg(all(tuxt_test_reload, debug_assertions))]
+        if verb == "start" {
+            assert_eq!(command.get_program(), "systemd-run");
+            assert!(args.iter().any(|arg| *arg == "--unit=tuxtd-gui-test"));
+            let daemon = std::env::current_exe().unwrap().with_file_name("tuxtd");
+            assert_eq!(args.last().copied(), Some(daemon.as_os_str()));
+            continue;
+        }
+        assert_eq!(command.get_program(), "systemctl");
+        assert_eq!(args, ["--user", verb, "tuxtd.service"]);
+    }
+}
+
 impl Live {
     pub(super) fn controls(self: &Rc<Self>) {
         if receive_only() {
+            self.footer.add_css_class("status");
+            self.footer.append(&self.dot);
+            self.footer.append(&self.status);
             let connect = button(
                 "Connect",
                 glib::clone!(
@@ -127,21 +175,16 @@ impl Live {
             move |_| ui.outbox()
         ));
         self.top.append(&outbox);
-        let settings = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .tooltip_text("Phone and settings")
-            .build();
+        let settings = status_button(&self.dot, &self.status);
+        settings.set_tooltip_text(Some("Phone and settings"));
         name(&settings, "Phone and settings");
         let panel = column(12, 6);
         let popup = gtk::Popover::new();
         popup.set_child(Some(&panel));
         settings.set_popover(Some(&popup));
-        settings.add_css_class("flat");
-        settings.set_valign(gtk::Align::Center);
-        self.top.append(&settings);
+        self.footer.append(&settings);
         for (title, action) in [
             ("Phones", Self::phones as fn(&Rc<Self>)),
-            ("Outbox", Self::outbox),
             ("Refresh", Self::refresh),
         ] {
             panel.append(&button(
@@ -314,16 +357,12 @@ impl Live {
         self.tell("Updating user service…");
         session::run(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    std::process::Command::new("systemctl")
-                        .args(["--user", verb, "tuxtd.service"])
-                        .output()
-                })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .filter(|r| r.status.success())
-                .ok_or(Error::Unavailable)?;
+                tokio::task::spawn_blocking(move || service_command(verb)?.output())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .filter(|r| r.status.success())
+                    .ok_or(Error::Unavailable)?;
                 if verb == "start" {
                     for _ in 0..30 {
                         if session::call(None, Method::Status).await.is_ok() {
@@ -427,8 +466,10 @@ impl Live {
         } else {
             state.to_owned()
         };
-        self.status
-            .set_text(&format!("Phone …{} · {summary}", suffix(id)));
+        self.status.set_text(&format!(
+            "{} · {summary}",
+            saved_phone_title(&view.devices, id)
+        ));
         if previous != self.status.text() {
             // The sidebar may be hidden in a narrow conversation or collapsed rail.
             self.announce(&summary);
@@ -515,11 +556,11 @@ impl Live {
                 continue;
             };
             let selected = device["selected"] == true;
-            let b = button(
+            let b = phone_button(
                 &format!(
-                    "{} phone …{}",
+                    "{} {}",
                     if selected { "Selected" } else { "Select" },
-                    suffix(&id)
+                    saved_phone_title(&view.devices, &id)
                 ),
                 glib::clone!(
                     #[weak(rename_to=ui)]
@@ -648,7 +689,7 @@ impl Live {
         locator: String,
         title: &str,
     ) -> Button {
-        let b = button(
+        phone_button(
             title,
             glib::clone!(
                 #[weak(rename_to=ui)]
@@ -672,13 +713,7 @@ impl Live {
                     }
                 }
             ),
-        );
-        if let Some(label) = b.child().and_downcast::<Label>() {
-            label.set_wrap(true);
-            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            label.set_xalign(0.);
-        }
-        b
+        )
     }
 
     fn paired_phones(self: &Rc<Self>, revision: i64) {
@@ -1014,6 +1049,42 @@ impl Live {
     }
 }
 
+fn phone_button(title: &str, action: impl Fn() + 'static) -> Button {
+    let b = button(title, action);
+    if let Some(label) = b.child().and_downcast::<Label>() {
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_xalign(0.);
+    }
+    b
+}
+
+fn phone_name(device: &Value) -> Option<&str> {
+    device["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn saved_phone_title(devices: &[Value], id: &str) -> String {
+    fn name(device: &Value) -> &str {
+        phone_name(device).unwrap_or("Unnamed phone")
+    }
+    let Some(device) = devices.iter().find(|d| d["device_id"] == id) else {
+        return "Unnamed phone".into();
+    };
+    let title = name(device);
+    if devices
+        .iter()
+        .any(|other| other["device_id"] != id && name(other) == title)
+    {
+        let suffix = id.get(id.len().saturating_sub(8)..).unwrap_or(id);
+        format!("{title} …{suffix}")
+    } else {
+        title.to_owned()
+    }
+}
+
 fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> String {
     let state = if paired { "Paired" } else { "Unpaired" };
     let signal = if !scan {
@@ -1028,16 +1099,34 @@ fn candidate_title(device: &Value, locator: &str, paired: bool, scan: bool) -> S
     } else {
         "Device"
     };
-    let name = device["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Name unavailable");
+    let name = phone_name(device).unwrap_or("Name unavailable");
     format!("{kind} · {state}{signal}\n{locator}\n{name}")
 }
 
-fn suffix(id: &str) -> &str {
-    id.get(id.len().saturating_sub(8)..).unwrap_or(id)
+#[test]
+fn saved_phone_titles_disambiguate_only_when_needed() {
+    use serde_json::json;
+    let mut devices = [
+        json!({"device_id":"one-12345678","name":" Test phone "}),
+        json!({"device_id":"two-87654321"}),
+    ];
+    assert_eq!(saved_phone_title(&devices, "one-12345678"), "Test phone");
+    assert_eq!(saved_phone_title(&devices, "two-87654321"), "Unnamed phone");
+    devices[1]["name"] = json!("Test phone");
+    assert_eq!(
+        saved_phone_title(&devices, "one-12345678"),
+        "Test phone …12345678"
+    );
+    assert_eq!(
+        saved_phone_title(&devices, "two-87654321"),
+        "Test phone …87654321"
+    );
+    devices[0]["name"] = json!("  ");
+    devices[1]["name"] = Value::Null;
+    assert_eq!(
+        saved_phone_title(&devices, "two-87654321"),
+        "Unnamed phone …87654321"
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 **Texting for Linux.** Tuxt is an open-source messenger for individual texts through a paired stock iPhone. The phone handles service routing.
 
-**M3 is complete as a [limited-compatibility CLI preview](docs/development/m3-preview.md).** The [Arch packages](docs/development/arch.md) are for local testing. One setup delivered a controlled SMS and iMessage on earlier M3 builds. The new Bluetooth service discovery client passed a receive-only check. See the [compatibility limits](docs/research/hardware.md#m3-cli-preview-compatibility-summary) before testing. The [M4 Classic desktop preview](docs/development/m4.md) is under validation.
+**M3 is complete as a [limited-compatibility CLI preview](docs/development/m3-preview.md).** See [Build and install on Arch Linux](packaging/arch/README.md) for local testing. One setup delivered a controlled SMS and iMessage on earlier M3 builds. The new Bluetooth service discovery client passed a receive-only check. See the [compatibility limits](docs/research/hardware.md#m3-cli-preview-compatibility-summary) before testing. The [M4 Classic desktop preview](docs/development/m4.md) is under validation.
 
 **[M1 validation](docs/research/hardware.md#m1-validation--2026-12-18) passed on one iMessage setup.** The [M1 hardware runner](tools/m1-check/README.md) exercises the new protocol crates. The [M0 probe](tools/probe/README.md) remains available for comparison. In M0, individual SMS and email-addressed iMessage worked before and after reconnect. RCS delivery and a delayed reply were verified separately. See the [M0 evidence summary](docs/research/m0.md) for limits.
 

@@ -680,6 +680,35 @@ async fn gui_history_pages_and_drafts_respect_scope_and_sequence() {
 }
 
 #[tokio::test]
+async fn saved_names_match_only_paired_routes_and_remain_display_hints() {
+    let base = dir();
+    let locator = synthetic_locator();
+    let name = token();
+    let fake = Arc::new(Fake {
+        paired_hint: Some((locator.to_ascii_lowercase(), name.clone())),
+        ..Default::default()
+    });
+    let (server, mut client, _) = Harness::start(base.path(), fake.clone()).await;
+    setup(&mut client).await;
+    let saved = client.call(Method::SaveDevice { locator }).await.unwrap();
+    let first = client.call(Method::Devices).await.unwrap();
+    let rows = first["devices"].as_array().unwrap();
+    assert!(rows.len() == 2 && rows.iter().all(|row| row.get("locator").is_none()));
+    let matched = rows
+        .iter()
+        .find(|row| row["device_id"] == saved["device_id"])
+        .unwrap();
+    assert!(matched["name"] == name && matched["selected"] == false);
+    assert!(
+        rows.iter()
+            .any(|row| row["selected"] == true && row.get("name").is_none())
+    );
+    assert!(client.call(Method::Devices).await.unwrap() == first);
+    assert!(fake.discoveries.load(Ordering::SeqCst) == 1);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn live_discovery_is_exclusive_and_bound_to_the_socket() {
     let base = dir();
     let fake = Arc::new(Fake {

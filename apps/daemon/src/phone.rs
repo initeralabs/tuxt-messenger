@@ -11,6 +11,9 @@ pub trait Phone: Send + Sync {
     async fn discover(&self, _scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         Err(Error::Unavailable)
     }
+    async fn saved_devices(&self, _routes: &[Route]) -> Result<tuxt_bluetooth::Discovery, Error> {
+        self.discover(false).await
+    }
     async fn scan_live(
         &self,
         _updates: tokio::sync::mpsc::Sender<tuxt_bluetooth::Discovery>,
@@ -35,6 +38,16 @@ pub trait Phone: Send + Sync {
 impl Phone for Provider {
     async fn discover(&self, scan: bool) -> Result<tuxt_bluetooth::Discovery, Error> {
         tuxt_bluetooth::candidates(scan)
+            .await
+            .map_err(|_| Error::Unavailable)
+    }
+
+    async fn saved_devices(&self, routes: &[Route]) -> Result<tuxt_bluetooth::Discovery, Error> {
+        let locators = routes
+            .iter()
+            .map(|route| route.locator.as_str())
+            .collect::<Vec<_>>();
+        tuxt_bluetooth::saved_devices(&locators)
             .await
             .map_err(|_| Error::Unavailable)
     }

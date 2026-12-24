@@ -91,6 +91,8 @@ pub struct Live {
     search: gtk::SearchEntry,
     open_result: Cell<bool>,
     list: Box,
+    head: Box,
+    brand_title: Label,
     top: Box,
     detail: Box,
     details: gtk::CheckButton,
@@ -126,6 +128,22 @@ pub struct Live {
     drafts: RefCell<compose::Drafts>,
 }
 
+pub(super) fn status_button(dot: &Label, status: &Label) -> gtk::MenuButton {
+    let row = Box::new(gtk::Orientation::Horizontal, 10);
+    status.set_hexpand(true);
+    row.append(dot);
+    row.append(status);
+    row.append(&gtk::Image::from_icon_name("pan-up-symbolic"));
+    let button = gtk::MenuButton::builder()
+        .direction(gtk::ArrowType::Up)
+        .has_frame(false)
+        .hexpand(true)
+        .build();
+    button.set_child(Some(&row));
+    button.add_css_class("phone-menu");
+    button
+}
+
 impl Live {
     pub fn mount(window: &gtk::Window) -> Rc<Self> {
         styles(window);
@@ -136,12 +154,12 @@ impl Live {
         rail.set_tooltip_text(Some("Toggle conversation rail"));
         name(&rail, "Toggle conversation rail");
         let top = Box::new(gtk::Orientation::Horizontal, 6);
-        top.set_hexpand(true);
-        top.append(&brand());
+        let (brand, brand_title) = brand();
         let head = Box::new(gtk::Orientation::Horizontal, 6);
         head.add_css_class("sidebar-head");
         rail.add_css_class("flat");
         rail.set_valign(gtk::Align::Center);
+        head.append(&brand);
         head.append(&top);
         head.append(&rail);
         sidebar.append(&head);
@@ -154,10 +172,7 @@ impl Live {
         sidebar.append(&scroll(&list));
         let status = wrapped("Opening local history…", "body");
         let footer = Box::new(gtk::Orientation::Horizontal, 10);
-        footer.add_css_class("status");
         let dot = label("●", "dot");
-        footer.append(&dot);
-        footer.append(&status);
         sidebar.append(&footer);
         let pane = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
@@ -190,6 +205,8 @@ impl Live {
             search,
             open_result: Cell::default(),
             list,
+            head,
+            brand_title,
             top,
             detail,
             details: gtk::CheckButton::with_label("Show message times and statuses"),
@@ -346,6 +363,12 @@ impl Live {
             .set_visible(!narrow || self.showing.get());
         self.back.set_visible(narrow);
         self.rail.set_visible(!narrow);
+        if rail {
+            self.head.add_css_class("collapsed");
+        } else {
+            self.head.remove_css_class("collapsed");
+        }
+        self.brand_title.set_visible(!rail);
         self.top.set_visible(!rail);
         self.search.set_visible(!rail);
         self.footer.set_visible(!rail);
@@ -1030,6 +1053,7 @@ pub(super) fn exercise() {
     fn find(widget: &gtk::Widget, title: &str) -> Option<Button> {
         if let Some(button) = widget.downcast_ref::<Button>()
             && (button.label().as_deref() == Some(title)
+                || button.tooltip_text().as_deref() == Some(title)
                 || (title == "Send…" && button.has_css_class("send")))
         {
             return Some(button.clone());
@@ -1134,9 +1158,33 @@ pub(super) fn exercise() {
             .is_some_and(|v| v.query.is_empty())
     });
     assert!(matches!(*ui.target.borrow(), Some(Target::Isolated(_))));
+    let icon = ui
+        .head
+        .first_child()
+        .unwrap()
+        .first_child()
+        .and_downcast::<gtk::Image>()
+        .unwrap();
+    assert!(icon.paintable().is_some() && icon.is_mapped());
+    let sidebar = ui.split.start_child().unwrap();
+    let wide = sidebar.width();
+    let toggle_width = ui.rail.compute_bounds(&sidebar).unwrap().width();
+    let check_header = || {
+        let logo = icon.compute_bounds(&sidebar).unwrap();
+        let toggle = ui.rail.compute_bounds(&sidebar).unwrap();
+        assert!(logo.width() >= 36. && logo.x() + logo.width() <= toggle.x());
+        assert!((logo.center().y() - toggle.center().y()).abs() <= 1.);
+        assert!(toggle.x() + toggle.width() <= sidebar.width() as f32);
+        assert_eq!(toggle.width(), toggle_width);
+    };
+    check_header();
     ui.rail.emit_clicked();
-    assert!(!ui.search.get_visible());
+    wait_for(|| sidebar.width() == 88 && icon.is_mapped() && ui.rail.is_mapped());
+    assert!(!ui.search.get_visible() && !ui.brand_title.get_visible());
+    check_header();
     ui.rail.emit_clicked();
+    wait_for(|| sidebar.width() == wide && ui.brand_title.is_mapped() && ui.search.is_mapped());
+    check_header();
     ui.list
         .first_child()
         .and_downcast::<Button>()
@@ -1200,7 +1248,7 @@ pub(super) fn exercise() {
     click("Queue…");
     click("Authorize send on reconnect");
     wait_for(|| buffer.char_count() == 0);
-    ui.outbox();
+    find(ui.top.upcast_ref(), "Outbox").unwrap().emit_clicked();
     wait_for(|| {
         ui.dialog
             .borrow()
@@ -1428,7 +1476,20 @@ pub(super) fn exercise() {
     assert_eq!(RESUMES.load(SeqCst), 0);
     // Reverse transition on the same locator. The retained button must
     // now open ordinary review, never request another pairing.
-    ui.phones();
+    assert!(ui.status.text().starts_with("Test · "));
+    let menu = ui
+        .footer
+        .first_child()
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap();
+    assert!(ui.status.is_ancestor(&menu) && ui.dot.is_ancestor(&menu));
+    assert_eq!(menu.direction(), gtk::ArrowType::Up);
+    let popup = menu.popover().unwrap();
+    menu.emit_activate();
+    wait_for(|| popup.is_mapped());
+    assert!(find(popup.upcast_ref(), "Outbox").is_none());
+    find(popup.upcast_ref(), "Phones").unwrap().emit_clicked();
+    wait_for(|| !popup.is_mapped() && dialog_has("Selected Test"));
     click("Start scan");
     let paired = "Device · Paired · Signal unknown\nFixture\nTest";
     wait_for(|| dialog_has(paired) && dialog_has("Start scan"));

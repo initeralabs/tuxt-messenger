@@ -1,0 +1,13 @@
+# makepkg work directories
+/src/
+/pkg/
+
+# Binary and source packages, including compression and signatures
+/*.pkg.tar
+/*.pkg.tar.*
+/*.src.tar
+/*.src.tar.*
+
+# makepkg build logs
+/*.log
+/*.log.*

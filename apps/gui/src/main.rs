@@ -3,6 +3,8 @@ mod desktop;
 mod live;
 mod model;
 mod session;
+#[cfg(any(test, all(tuxt_test_reload, debug_assertions)))]
+mod test_reload;
 mod theme;
 
 use gtk4::{
@@ -65,6 +67,10 @@ fn styles(window: &gtk::Window) {
         &css,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    #[cfg(all(tuxt_test_reload, debug_assertions))]
+    if std::env::var("TUXT_TEST_RELOAD").as_deref() == Ok("1") {
+        test_reload::install(window, css);
+    }
     theme::install(window);
 }
 fn panes(sidebar: &Box, detail: &Box) -> gtk::Paned {
@@ -117,7 +123,7 @@ fn scroll(child: &impl IsA<gtk::Widget>) -> ScrolledWindow {
         .build()
 }
 
-fn brand() -> Box {
+fn brand() -> (Box, Label) {
     let row = Box::new(gtk::Orientation::Horizontal, 10);
     row.set_hexpand(true);
     let svg = glib::Bytes::from_static(include_bytes!(
@@ -128,8 +134,9 @@ fn brand() -> Box {
         icon.set_pixel_size(36);
         row.append(&icon);
     }
-    row.append(&label("Tuxt", "brand"));
-    row
+    let title = label("Tuxt", "brand");
+    row.append(&title);
+    (row, title)
 }
 
 fn avatar(title: &str) -> Label {
@@ -349,7 +356,7 @@ impl Shell {
         styles(window);
         let sidebar = column(0, 8);
         sidebar.add_css_class("sidebar");
-        let head = brand();
+        let (head, _) = brand();
         head.add_css_class("sidebar-head");
         sidebar.append(&head);
         let search = gtk::SearchEntry::builder()
@@ -359,7 +366,7 @@ impl Shell {
         sidebar.append(&search);
         let list = column(2, 4);
         let pages = gtk::Stack::new();
-        let details = gtk::CheckButton::new();
+        let details = gtk::CheckButton::with_label("Show message times and statuses");
         let threads: Vec<_> = SAMPLE
             .iter()
             .map(|item| Thread::new(item, &details))
@@ -372,9 +379,16 @@ impl Shell {
         empty.set_visible(false);
         list.append(&empty);
         sidebar.append(&scroll(&list));
-        let status = label("●   Demo phone · Offline", "muted");
-        status.add_css_class("status");
-        sidebar.append(&status);
+        let status = label("Demo phone · Offline", "muted");
+        let footer = live::status_button(&label("●", "dot"), &status);
+        footer.set_tooltip_text(Some("Demo settings"));
+        name(&footer, "Demo settings");
+        let popup = gtk::Popover::new();
+        let panel = column(12, 6);
+        panel.append(&details);
+        popup.set_child(Some(&panel));
+        footer.set_popover(Some(&popup));
+        sidebar.append(&footer);
         let detail = column(0, 0);
         let back = Button::with_mnemonic("_Back to conversations");
         back.add_css_class("flat");
@@ -586,6 +600,7 @@ mod interaction_tests {
             _ => {}
         }
         theme::check_reload();
+        test_reload::check_reload();
         let window = gtk::Window::builder()
             .title("Interaction")
             .default_width(960)
